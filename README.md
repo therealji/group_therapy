@@ -134,17 +134,22 @@ left to right, and goes from the pinks back round to the reds.
 
 | Group colour | Its tracks get, in order |
 | --- | --- |
-| a red | the 4 other reds, 3 oranges, 5 yellows, 5 limes, 5 greens, and on round |
-| an orange | the 2 other oranges, 5 yellows, 5 limes, and on round |
+| a red | the other reds, 3 oranges, 4 yellows, 5 limes, 4 greens, and on round |
+| an orange | the 2 other oranges, 4 yellows, 5 limes, and on round |
 | a blue | the other blues, the purples, the pinks, then the reds, the oranges, and on round |
 | a grey | the 4 other greys, over and over |
 
 - **Browns are left out:** the whole brown column, and the two brown shades at
-  the bottom of the orange column. That leaves 57 colours besides the
-  group's own. A group with more tracks than that starts again from the first
-  colour.
-- **A group may still be brown.** Its tracks start at the next colour that is
-  allowed, the yellows.
+  the bottom of the orange column.
+- **Three colours are reserved** and never given to a track: the bright green
+  at the top of the green column (`1AFF2F`), the yellow second from the top
+  of the yellow column (`FFF034`), and the red second from the top of the red
+  column (`FF3636`).
+- **That leaves 54 colours** besides the group's own. A group with more tracks
+  than that starts again from the first colour.
+- **A group may still have a colour that is left out.** Its tracks start at
+  the next colour that is allowed: the yellows for a brown group, the other
+  reds for a group in the reserved red.
 - **Colour goes by place.** Adding, deleting or moving a track shifts the
   colours of the tracks after it, and a colour you give a track by hand is
   replaced at the next pass. Lock the track's name to keep its colour; it
@@ -155,7 +160,7 @@ left to right, and goes from the pinks back round to the reds.
   coloured, including tracks that Smart mode does not rename. Lock and Scope
   apply as they do to names.
 
-To leave out other colours, or bring the browns back, edit `OMITTED_COLORS` at
+To leave out other colours, or bring any of these back, edit `OMITTED_COLORS` at
 the top of [colors.js](colors.js) and run `npm test`, which also rebuilds the
 device. The chooser's 70 colours are listed in the same file.
 

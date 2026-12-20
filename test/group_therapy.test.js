@@ -501,7 +501,7 @@ describe('colour shades', () => {
 
   it('gives a red group\'s tracks the other reds, the oranges, then the yellows: no browns', () => {
     const { live } = shades(kick(10), { prepare: paint(RED) });
-    assert.deepEqual(hex(live.colors()), hex([RED, ...REDS, ...ORANGES, 0xFFF034, 0xEDFFAE, 0xBFBA69, 0]));
+    assert.deepEqual(hex(live.colors()), hex([RED, ...REDS, ...ORANGES, 0xEDFFAE, 0xBFBA69, 0xDBC300, 0]));
     assert.equal(live.status, 'Renamed 10, Coloured 10');
   });
 
@@ -550,15 +550,16 @@ describe('colour shades', () => {
 
   it('lets a group be brown, and starts its tracks at the yellows', () => {
     const { live } = shades(kick(2), { prepare: paint(0x99724B) });
-    assert.deepEqual(hex(live.colors()), hex([0x99724B, 0xFFF034, 0xEDFFAE, 0]));
+    assert.deepEqual(hex(live.colors()), hex([0x99724B, 0xEDFFAE, 0xBFBA69, 0]));
   });
 
   it('starts again from the first colour in a very large group', () => {
     const { live } = shades(kick(60), { prepare: paint(RED) });
     const given = live.colors().slice(1, 61);
-    assert.equal(new Set(given.slice(0, 57)).size, 57);
+    assert.equal(new Set(given.slice(0, 55)).size, 55);
     assert.equal(given.includes(RED), false, 'no track has the group\'s own colour');
-    assert.deepEqual(hex(given.slice(57)), hex([0xE2675A, 0xC6928B, 0xAF3333]));
+    for (const reserved of [0x1AFF2F, 0xFFF034, 0xFF3636]) assert.equal(given.includes(reserved), false, 'no track has a reserved colour');
+    assert.deepEqual(hex(given.slice(55)), hex([0xE2675A, 0xC6928B, 0xAF3333, 0xFF94A6, 0xF66C03]));
   });
 
   it('colours on Rename now when auto-update is off', () => {

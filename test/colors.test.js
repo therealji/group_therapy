@@ -66,8 +66,10 @@ describe('the palette', () => {
 });
 
 describe('the colours left out', () => {
-  it('are the brown family and the two brown shades among the oranges', () => {
-    assert.deepEqual(hex(OMITTED_COLORS.slice().sort()), hex([...column(2), 0xB78256, 0xA95131].sort()));
+  it('are the brown family, the two brown shades among the oranges, and the three reserved colours', () => {
+    const RESERVED = [0x1AFF2F, 0xFFF034, 0xFF3636];     // bright green, yellow, red
+    assert.deepEqual(hex(OMITTED_COLORS.slice().sort()), hex([...column(2), 0xB78256, 0xA95131, ...RESERVED].sort()));
+    assert.equal(new Set(OMITTED_COLORS).size, OMITTED_COLORS.length);
     for (const color of OMITTED_COLORS) assert.ok(PALETTE.flat().includes(color), `${hex([color])} is a palette colour`);
   });
 
@@ -96,12 +98,24 @@ describe('the order of the colours', () => {
     assert.deepEqual(hex(rotation(0xFF3636).slice(0, 12)), hex([
       0xE2675A, 0xC6928B, 0xAF3333, 0xFF94A6,               // the reds after the group's own
       0xF66C03, 0xFFA374, 0xFFA529,                         // oranges, without the brown shades
-      0xFFF034, 0xEDFFAE, 0xBFBA69, 0xDBC300, 0xF7F47C,     // no browns: straight on to the yellows
+      0xEDFFAE, 0xBFBA69, 0xDBC300, 0xF7F47C,               // no browns: straight on to the yellows, without the reserved one
+      0x87FF67,                                             // then the limes
     ]));
   });
 
   it('orange group: the other oranges, then the yellows', () => {
-    assert.deepEqual(hex(rotation(0xF66C03).slice(0, 5)), hex([0xFFA374, 0xFFA529, 0xFFF034, 0xEDFFAE, 0xBFBA69]));
+    assert.deepEqual(hex(rotation(0xF66C03).slice(0, 5)), hex([0xFFA374, 0xFFA529, 0xEDFFAE, 0xBFBA69, 0xDBC300]));
+  });
+
+  it('passes over the reserved green, yellow and red inside their own colour families', () => {
+    assert.deepEqual(hex(rotation(0x3DC300).slice(0, 4)), hex([0xBAD074, 0x7DB04D, 0x539F31, 0x00BFAF]));   // greens, then teals
+    assert.deepEqual(hex(rotation(0xF7F47C).slice(0, 4)), hex([0xEDFFAE, 0xBFBA69, 0xDBC300, 0xBFFB00]));   // yellows, then limes
+    assert.deepEqual(hex(rotation(0xFF94A6).slice(0, 4)), hex([0xE2675A, 0xC6928B, 0xAF3333, 0xFFA529]));   // reds, then oranges
+  });
+
+  it('still colours the tracks of a group that has a reserved colour itself', () => {
+    assert.deepEqual(hex(rotation(0x1AFF2F).slice(0, 5)), hex([0x3DC300, 0xBAD074, 0x7DB04D, 0x539F31, 0x25FFA8]));
+    assert.deepEqual(hex(rotation(0xFFF034).slice(0, 5)), hex([0xEDFFAE, 0xBFBA69, 0xDBC300, 0xF7F47C, 0x87FF67]));
   });
 
   it('blue group: blues, purples, pinks, then back to the reds', () => {
@@ -138,7 +152,7 @@ describe('the order of the colours', () => {
   });
 
   it('starts a brown group\'s tracks at the next colour that is allowed', () => {
-    assert.deepEqual(hex(rotation(0x99724B).slice(0, 3)), hex([0xFFF034, 0xEDFFAE, 0xBFBA69]));
+    assert.deepEqual(hex(rotation(0x99724B).slice(0, 3)), hex([0xEDFFAE, 0xBFBA69, 0xDBC300]));
     assert.deepEqual(hex(rotation(0xB78256).slice(0, 4)), hex([0xFFA529, 0xF66C03, 0xFFA374, 0xBFBA69]));
   });
 

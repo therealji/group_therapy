@@ -427,6 +427,8 @@ if (typeof module !== 'undefined' && module.exports) {
  * style: first the other shades of the group's own colour family, then the
  * next family round the colour wheel, and so on. No track is given the
  * group's own colour, so a group track always stands out from its tracks.
+ * The colours in OMITTED_COLORS (the browns and three reserved colours) are
+ * never given to a track either.
  *
  *   rotation(groupColor, options) -> [color, color, ...]
  *
@@ -484,7 +486,11 @@ var GroupTherapyColors = (function () {
         // The brown family: the whole third column of the chooser.
         0xCC9927, 0x99724B, 0xD3AD71, 0x99836A, 0x724F41,
         // The two brown shades at the bottom of the orange column.
-        0xB78256, 0xA95131
+        0xB78256, 0xA95131,
+        // Reserved colours, kept out of the rotation:
+        0x1AFF2F,   // the bright green at the top of the green column
+        0xFFF034,   // the yellow second from the top of the yellow column
+        0xFF3636    // the red second from the top of the red column
     ];
 
     function distance(a, b) {
