@@ -33,7 +33,10 @@ afterEach(() => {
  *   prepare   (live) => {} to touch the set before the device loads
  *   settle    false to stop before the load-time pass
  */
-function boot(outline, { live: liveOptions, settings = {}, device, prepare, settle = true } = {}) {
+// Colours are off here unless a test asks for them: most of these tests are
+// about names, and count what the device reads and writes.
+function boot(outline, { live: liveOptions, settings: asked = {}, device, prepare, settle = true } = {}) {
+  const settings = { color: 0, ...asked };
   const live = new FakeLive(liveOptions);
   lives.push(live);
   live.load(outline);
@@ -410,7 +413,7 @@ describe('scope', () => {
   });
 });
 
-describe('inherit colour', () => {
+describe('colours as the group', () => {
   const set = () => [
     g('Kick', [auto('Audio', 'k1'), t('Keep*', 'k2')], 'kick'),
     auto('Audio', 'loose'),
@@ -473,6 +476,136 @@ describe('inherit colour', () => {
       prepare: (l) => { l.track(l.ids.a).color = 3; l.track(l.ids.b).color = 8; },
     });
     assert.deepEqual(live.colors(), [3, 0, 8, 8]);
+  });
+});
+
+describe('colour shades', () => {
+  const RED = 0xFF3636;
+  const REDS = [0xE2675A, 0xC6928B, 0xAF3333, 0xFF94A6];     // the reds other than the group's
+  const ORANGES = [0xF66C03, 0xFFA374, 0xFFA529];           // the brown shades are left out
+  const BLUES = [0x10A4EE, 0xCDF1F8, 0x85A5C2, 0x1A2F96, 0x8BC5FF];
+  const hex = (list) => list.map((color) => color.toString(16).toUpperCase().padStart(6, '0'));
+  const kick = (count) => [
+    g('Kick', Array.from({ length: count }, (_, i) => auto('Audio', `k${i + 1}`)), 'kick'),
+    auto('Audio', 'loose'),
+  ];
+  const paint = (color, id = 'kick') => (live) => { live.track(live.ids[id]).color = color; };
+  const shades = (outline, options = {}) => boot(outline, { ...options, settings: { color: 2, ...options.settings } });
+
+  it('is what the script does unless told otherwise', () => {
+    const live = new FakeLive();
+    lives.push(live);
+    live.load(kick(1));
+    assert.equal(createGroupTherapy(live.env()).report().colorStyle, 'shades');
+  });
+
+  it('gives a red group\'s tracks the other reds, the oranges, then the yellows: no browns', () => {
+    const { live } = shades(kick(10), { prepare: paint(RED) });
+    assert.deepEqual(hex(live.colors()), hex([RED, ...REDS, ...ORANGES, 0xFFF034, 0xEDFFAE, 0xBFBA69, 0]));
+    assert.equal(live.status, 'Renamed 10, Coloured 10');
+  });
+
+  it('colours by place in the group: tracks added, deleted or moved shift the colours', () => {
+    const { live, ids } = shades(kick(3), { prepare: paint(RED) });
+    assert.deepEqual(hex(live.colors()), hex([RED, 0xE2675A, 0xC6928B, 0xAF3333, 0]));
+    live.userDelete(ids.k1);
+    live.advance(DEBOUNCE);
+    assert.deepEqual(hex(live.colors()), hex([RED, 0xE2675A, 0xC6928B, 0]));
+    live.userAdd({ groupId: ids.kick }, 1);
+    live.advance(DEBOUNCE);
+    assert.deepEqual(hex(live.colors()), hex([RED, 0xE2675A, 0xC6928B, 0xAF3333, 0]));
+    live.userMove(ids.k3, 1, ids.kick);
+    live.advance(DEBOUNCE);
+    assert.equal(live.track(ids.k3).color, 0xE2675A, 'the track moved to the front takes the first colour');
+  });
+
+  it('follows the group when its colour changes, then rests', () => {
+    const { live, ids } = shades(kick(3), { prepare: paint(RED) });
+    live.userSetColor(ids.kick, BLUES[0]);
+    live.advance(DEBOUNCE);
+    assert.deepEqual(hex(live.colors()), hex([BLUES[0], BLUES[1], BLUES[2], BLUES[3], 0]));
+    const writes = live.sets.length;
+    live.advance(5000);
+    assert.equal(live.sets.length, writes);
+  });
+
+  it('leaves a locked track its colour and its place', () => {
+    const { live } = shades([g('Kick', [auto('Audio'), t('Keep*', 'keep'), auto('Audio')], 'kick')], {
+      prepare: (l) => { paint(RED)(l); l.track(l.ids.keep).color = 0x123456; },
+    });
+    assert.deepEqual(hex(live.colors()), hex([RED, 0xE2675A, 0x123456, 0xAF3333]));
+  });
+
+  it('never recolours a group track, and a nested group takes no place', () => {
+    const { live } = shades([
+      g('Drums', [auto('Audio'), g('Kick', [auto('Audio'), auto('Audio')], 'kick'), auto('Audio')], 'drums'),
+    ], { prepare: (l) => { paint(RED, 'drums')(l); paint(BLUES[0])(l); } });
+    assert.deepEqual(hex(live.colors()), hex([RED, 0xE2675A, BLUES[0], BLUES[1], BLUES[2], 0xC6928B]));
+  });
+
+  it('keeps a grey group\'s tracks grey', () => {
+    const { live } = shades(kick(7), { prepare: paint(0xD0D0D0) });
+    assert.deepEqual(hex(live.colors().slice(1, 8)), hex([0xA9A9A9, 0x7B7B7B, 0x3C3C3C, 0xFFFFFF, 0xA9A9A9, 0x7B7B7B, 0x3C3C3C]));
+  });
+
+  it('lets a group be brown, and starts its tracks at the yellows', () => {
+    const { live } = shades(kick(2), { prepare: paint(0x99724B) });
+    assert.deepEqual(hex(live.colors()), hex([0x99724B, 0xFFF034, 0xEDFFAE, 0]));
+  });
+
+  it('starts again from the first colour in a very large group', () => {
+    const { live } = shades(kick(60), { prepare: paint(RED) });
+    const given = live.colors().slice(1, 61);
+    assert.equal(new Set(given.slice(0, 57)).size, 57);
+    assert.equal(given.includes(RED), false, 'no track has the group\'s own colour');
+    assert.deepEqual(hex(given.slice(57)), hex([0xE2675A, 0xC6928B, 0xAF3333]));
+  });
+
+  it('colours on Rename now when auto-update is off', () => {
+    const { live, therapy } = shades(kick(2), { prepare: paint(RED), settings: { auto: 0 } });
+    assert.deepEqual(live.colors(), [RED, 0, 0, 0]);
+    therapy.renameNow();
+    assert.deepEqual(hex(live.colors()), hex([RED, 0xE2675A, 0xC6928B, 0]));
+  });
+
+  it('takes one undo for the names and colours of a pass', () => {
+    const { live } = shades(kick(3), { prepare: paint(RED) });
+    assert.equal(live.undo(), 6);
+    assert.deepEqual(live.colors(), [RED, 0, 0, 0, 0]);
+    assert.deepEqual(live.names(), ['Kick', '2-Audio', '3-Audio', '4-Audio', '5-Audio']);
+  });
+
+  it('switches between Off, As group and Shades while running', () => {
+    const { live, therapy, ids } = boot(kick(3), { prepare: paint(RED) });
+    const idle = therapy.report().observers;
+    therapy.setting('color', 2);
+    live.advance(DEBOUNCE);
+    assert.deepEqual(hex(live.colors()), hex([RED, 0xE2675A, 0xC6928B, 0xAF3333, 0]));
+    assert.equal(therapy.report().colorStyle, 'shades');
+    therapy.setting('color', 1);
+    live.advance(DEBOUNCE);
+    assert.deepEqual(hex(live.colors()), hex([RED, RED, RED, RED, 0]));
+    therapy.setting('color', 0);
+    live.advance(DEBOUNCE);
+    assert.equal(therapy.report().observers, idle, 'the group\'s colour is no longer watched');
+    live.userSetColor(ids.kick, BLUES[0]);
+    live.advance(DEBOUNCE);
+    assert.deepEqual(hex(live.colors()), hex([BLUES[0], RED, RED, RED, 0]));
+  });
+
+  it('does not keep asking when Live settles on a slightly different colour', () => {
+    const { live, ids } = shades(kick(2), {
+      prepare: paint(RED),
+      live: { snapColor: (color) => (color === 0xE2675A ? 0xE0655A : color) },
+    });
+    assert.deepEqual(hex(live.colors()), hex([RED, 0xE0655A, 0xC6928B, 0]));
+    const colourWrites = () => live.sets.filter((change) => change.property === 'color').length;
+    assert.equal(colourWrites(), 2);
+    live.userRename(ids.kick, 'Kik');
+    live.advance(DEBOUNCE);
+    live.userAdd({}, 4);
+    live.advance(DEBOUNCE);
+    assert.equal(colourWrites(), 2, 'the colour Live kept is accepted');
   });
 });
 
@@ -665,7 +798,7 @@ describe('the script Max loads', () => {
     live.load(kickAndLoose());
     const env = live.env();
     const sent = [];
-    const shown = { gt_padding: 2, gt_start: [0], gt_auto: 1 };   // what the device's controls show at load
+    const shown = { gt_padding: 2, gt_start: [0], gt_auto: 1, gt_color: 0 };   // what the device's controls show at load
     const max = {
       LiveAPI: env.LiveAPI,
       Task: env.Task,
@@ -718,6 +851,7 @@ describe('trace build', () => {
       ...live.env(),
       trace: (event) => events.push(JSON.parse(JSON.stringify(event))),
     });
+    therapy.setting('color', 0);     // these tests follow the names
     therapy.init();
     return { live, therapy, events, of: (kind) => events.filter((event) => event.event === kind) };
   };

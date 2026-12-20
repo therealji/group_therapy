@@ -21,7 +21,7 @@
  *                           not let this property be observed; the code
  *                           notices and checks group membership on a slow
  *                           timer instead.
- *   group     color         Only while "inherit colour" is on.
+ *   group     color         Only while the Colours menu is not Off.
  *
  * It never watches the names of ordinary tracks. Those are the only names it
  * writes, so its own renames cannot set off another pass, and a pass you undo
@@ -38,6 +38,9 @@
 var GT_PLANNER = (typeof GroupTherapyPlanner !== 'undefined')
     ? GroupTherapyPlanner
     : require('./planner.js');
+var GT_COLORS = (typeof GroupTherapyColors !== 'undefined')
+    ? GroupTherapyColors
+    : require('./colors.js');
 
 function createGroupTherapy(env) {
     'use strict';
@@ -45,6 +48,7 @@ function createGroupTherapy(env) {
     var LiveAPI = env.LiveAPI;
     var Task = env.Task;
     var planner = env.planner || GT_PLANNER;
+    var colors = env.colors || GT_COLORS;
     var owner = env.owner || {};
     var log = env.post || function () {};
     var showStatus = env.status || function () {};
@@ -64,6 +68,7 @@ function createGroupTherapy(env) {
     var SINGLE_STYLES = ['numbered', 'plain'];
     var SCOPES = ['all', 'group'];
     var LOCK_MARKERS = ['*', '!', '~', '+', ''];   // the Lock menu; '' is "no lock"
+    var COLOR_STYLES = ['off', 'group', 'shades'];  // the Colours menu
 
     var settings = {
         mode: 'smart',
@@ -76,7 +81,7 @@ function createGroupTherapy(env) {
         scope: 'all'
     };
     var autoUpdate = true;
-    var inheritColor = false;
+    var colorStyle = 'shades';   // or 'off', or 'group': as the group. See colors.js
 
     var ready = false;
     var song = null;        // observes live_set tracks
@@ -90,7 +95,7 @@ function createGroupTherapy(env) {
     var pollCursor = 0;
 
     var trackIds = [];      // ids in Live's order, as strings
-    var known = {};         // id -> { id, foldable, groupId, name, color, observers }
+    var known = {};         // id -> { id, foldable, groupId, name, color, observers, ... }
     var structureDirty = true;
     var membership = 'unknown';   // 'unknown' | 'observed' | 'polled'
     var membershipAnswered = false;
@@ -302,7 +307,7 @@ function createGroupTherapy(env) {
         color = toInt(args[1]);
         before = entry.color;
         entry.color = color;
-        if (before !== undefined && before !== color && autoUpdate && inheritColor) { requestPass(); }
+        if (before !== undefined && before !== color && autoUpdate && colorStyle !== 'off') { requestPass(); }
     }
 
     // Live answers a new observer at once with the current value. The first
@@ -328,9 +333,9 @@ function createGroupTherapy(env) {
     }
 
     function watchColor(entry) {
-        if (entry.foldable && inheritColor && !entry.observers.color) {
+        if (entry.foldable && colorStyle !== 'off' && !entry.observers.color) {
             entry.observers.color = observe(entry.id, 'color', onGroupColor);
-        } else if (!inheritColor && entry.observers.color) {
+        } else if (colorStyle === 'off' && entry.observers.color) {
             release(entry.observers.color);
             entry.observers.color = null;
             entry.color = undefined;
@@ -490,13 +495,18 @@ function createGroupTherapy(env) {
         return false;
     }
 
-    // Gives each track its group's colour. Group tracks keep their own, and
+    // Colours the tracks inside groups. "group" gives each track its group's
+    // colour. "shades" gives the tracks of a group different colours by their
+    // place in it: shades of the group's colour first, then the next colours
+    // round the wheel (colors.js). Group tracks keep their own colour, and
     // anything carrying the lock marker is left alone, as with names.
     function applyColors(tracks, used) {
         var usingScope = used.scope === 'group';
         var scopeRoot = null;
         var changed = 0;
-        var i, track, group, deviceTrack, color;
+        var places = {};      // group id -> how many of its tracks have gone by
+        var rotations = {};   // group id -> the colours for its tracks, in order
+        var i, track, entry, group, deviceTrack, color, place, wanted, list;
 
         if (usingScope && used.scopeTrackId !== null && hasOwn(known, used.scopeTrackId)) {
             deviceTrack = known[used.scopeTrackId];
@@ -507,14 +517,39 @@ function createGroupTherapy(env) {
             track = tracks[i];
             if (track.isFoldable || track.groupId === null) { continue; }
             group = known[track.groupId];
-            if (!group || !groupIsInScope(group.id, scopeRoot, usingScope)) { continue; }
+            if (!group) { continue; }
+
+            // A locked track keeps its place, so locking or unlocking one
+            // does not recolour its neighbours.
+            place = hasOwn(places, group.id) ? places[group.id] : 0;
+            places[group.id] = place + 1;
+
+            if (!groupIsInScope(group.id, scopeRoot, usingScope)) { continue; }
             if (planner.isLocked(track.name, used.lockMarker) ||
                     planner.isLocked(group.name || '', used.lockMarker)) { continue; }
             if (group.color === undefined) { group.color = toInt(point(reader, group.id).get('color')); }
+
+            wanted = group.color;
+            if (colorStyle === 'shades') {
+                if (!hasOwn(rotations, group.id)) { rotations[group.id] = colors.rotation(group.color); }
+                list = rotations[group.id];
+                if (list.length) { wanted = list[place % list.length]; }
+            }
+
             color = toInt(point(reader, track.id).get('color'));
-            if (color !== group.color) {
-                point(reader, track.id).set('color', group.color);
-                changed++;
+            if (color === wanted) { continue; }
+
+            // Live keeps the nearest colour of its own palette. Should that
+            // ever differ from the colour asked for, asking again would
+            // change nothing and only pile up undo steps.
+            entry = known[track.id];
+            if (entry && entry.colorAsked === wanted && entry.colorGot === color) { continue; }
+
+            point(reader, track.id).set('color', wanted);
+            changed++;
+            if (entry) {
+                entry.colorAsked = wanted;
+                entry.colorGot = toInt(point(reader, track.id).get('color'));
             }
         }
         return changed;
@@ -546,7 +581,7 @@ function createGroupTherapy(env) {
             result = planner.plan(tracks, used, memory);
             if (!dry) {
                 renamed = applyRenames(result.renames);
-                if (inheritColor) { colored = applyColors(tracks, used); }
+                if (colorStyle !== 'off') { colored = applyColors(tracks, used); }
             }
             memory = result.nextState;
             stats.passes++;
@@ -585,7 +620,7 @@ function createGroupTherapy(env) {
         locator = new LiveAPI(noop, 'live_set');
         structureDirty = true;
         ready = true;
-        note('init', { settings: settings, autoUpdate: autoUpdate, inheritColor: inheritColor });
+        note('init', { settings: settings, autoUpdate: autoUpdate, colorStyle: colorStyle });
         song = new LiveAPI(onTracks, 'live_set');
         song.property = 'tracks';
         observerCount++;
@@ -621,7 +656,7 @@ function createGroupTherapy(env) {
     // A control changed. Numbers are positions in the control's list of
     // choices; the names themselves ("smart", "path", ...) work too.
     function setting(name, value) {
-        var before = JSON.stringify([settings, autoUpdate, inheritColor]);
+        var before = JSON.stringify([settings, autoUpdate, colorStyle]);
         var id, n;
         switch (String(name)) {
         case 'mode': settings.mode = pick(MODES, value, settings.mode); break;
@@ -643,7 +678,7 @@ function createGroupTherapy(env) {
             break;
         case 'auto': autoUpdate = toInt(value) !== 0; break;
         case 'color':
-            inheritColor = toInt(value) !== 0;
+            colorStyle = pick(COLOR_STYLES, first(value), colorStyle);
             for (id in known) {
                 if (hasOwn(known, id)) { watchColor(known[id]); }
             }
@@ -652,7 +687,7 @@ function createGroupTherapy(env) {
             log('Group Therapy: unknown setting "' + name + '"\n');
             return;
         }
-        if (!ready || JSON.stringify([settings, autoUpdate, inheritColor]) === before) { return; }
+        if (!ready || JSON.stringify([settings, autoUpdate, colorStyle]) === before) { return; }
         if (String(name) === 'auto') {
             // Switched on: catch up with whatever changed meanwhile. Switched
             // off: the pass that follows changes nothing and reports "Auto off".
@@ -686,7 +721,7 @@ function createGroupTherapy(env) {
             observers: observerCount,
             membership: membership,
             autoUpdate: autoUpdate,
-            inheritColor: inheritColor,
+            colorStyle: colorStyle,
             settings: settings,
             passes: stats.passes,
             totalRenamed: stats.totalRenamed,

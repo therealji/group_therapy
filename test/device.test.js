@@ -39,7 +39,7 @@ const EXPECTED = {
   single: { kind: 'live.menu', initial: 0, means: [{ singleStyle: 'numbered' }, { singleStyle: 'plain' }] },
   lock: { kind: 'live.menu', initial: 0, means: [{ lockMarker: '*' }, { lockMarker: '!' }, { lockMarker: '~' }, { lockMarker: '+' }, { lockMarker: '' }] },
   scope: { kind: 'live.menu', initial: 0, means: [{ scope: 'all' }, { scope: 'group' }] },
-  color: { kind: 'live.toggle', initial: 0, means: [{ inheritColor: false }, { inheritColor: true }] },
+  color: { kind: 'live.menu', initial: 2, means: [{ colorStyle: 'off' }, { colorStyle: 'group' }, { colorStyle: 'shades' }] },
 };
 
 const lives = [];
@@ -68,11 +68,11 @@ function device(outline, { stored, controlsSpeak, settle = true } = {}) {
     const line = live.console[live.console.length - 1];
     return JSON.parse(line.replace(/^Group Therapy: /, ''));
   };
-  /** What the script believes, flattened: planner settings plus the two switches. */
+  /** What the script believes, flattened: planner settings, auto-update and the colour style. */
   const believes = () => {
     const info = report();
     const choices = Object.fromEntries(CHOICES.map((key) => [key, info.settings[key]]));
-    return { ...choices, autoUpdate: info.autoUpdate, inheritColor: info.inheritColor };
+    return { ...choices, autoUpdate: info.autoUpdate, colorStyle: info.colorStyle };
   };
   return { live, max, ids: live.ids, report, believes };
 }
@@ -120,12 +120,12 @@ describe('GroupTherapy.maxpat', () => {
     assert.equal(patch.CONTROLS.length, Object.keys(EXPECTED).length, 'a control was added: describe it in EXPECTED');
   });
 
-  it('starts as the handoff says: Smart, auto-update on, Inner, extras off', () => {
+  it('starts in Smart mode with auto-update on, Inner names and Shades colours', () => {
     const { believes } = device(drums());
     assert.deepEqual(believes(), {
       ...SMART,
       autoUpdate: true,
-      inheritColor: false,
+      colorStyle: 'shades',
     });
   });
 
@@ -210,7 +210,8 @@ describe('the device, run in a mini Max against a fake Live', () => {
   it('names the tracks when it loads, keeping custom and locked names', () => {
     const { live, max } = device(drums());
     assert.deepEqual(live.names(), ['Kick', 'Kick 1', 'Kick 2', 'Sub layer', 'Thump*', 'Snare', 'Snare 1', '8-Audio']);
-    assert.equal(max.shown('gt_status'), 'Renamed 3');
+    // Colours are on from the start: every track in a group but the locked one.
+    assert.equal(max.shown('gt_status'), 'Renamed 3, Coloured 4');
   });
 
   it('follows a group being renamed, and tracks being added', () => {
@@ -222,7 +223,8 @@ describe('the device, run in a mini Max against a fake Live', () => {
     live.userAdd({ groupId: ids.kick }, 1);
     live.advance(DEBOUNCE);
     assert.deepEqual(live.names().slice(0, 6), ['BD', 'BD 1', 'BD 2', 'BD 3', 'Sub layer', 'Thump*']);
-    assert.equal(max.shown('gt_status'), 'Renamed 3');
+    // The new track is first in the group, so the colours after it move along.
+    assert.equal(max.shown('gt_status'), 'Renamed 3, Coloured 4');
   });
 
   it('takes one Cmd+Z to undo a pass, and does not redo it behind your back', () => {
@@ -253,13 +255,13 @@ describe('the device, run in a mini Max against a fake Live', () => {
       ...SMART,
       mode: 'all', nestedStyle: 'path', pathSeparator: '-', padding: 'always', startAt: 0,
       singleStyle: 'plain', lockMarker: '!', scope: 'group',
-      autoUpdate: false, inheritColor: true,
+      autoUpdate: false, colorStyle: 'group',
     };
     for (const controlsSpeak of [true, false]) {
       const { believes, max } = device(drums(), { stored, controlsSpeak });
       assert.deepEqual(believes(), expected, `controls speak at load: ${controlsSpeak}`);
       assert.equal(max.named('gt_auto').value, 0, 'loading must not flip a switch');
-      assert.equal(max.named('gt_color').value, 1, 'loading must not flip a switch');
+      assert.equal(max.named('gt_color').value, 1, 'loading must not change a menu');
     }
   });
 
@@ -274,7 +276,7 @@ describe('the device, run in a mini Max against a fake Live', () => {
 
     max.click('gt_rename');
     assert.deepEqual(live.names().slice(0, 5), ['BD', 'BD 1', 'BD 2', 'Sub layer', 'Thump*']);
-    assert.equal(max.shown('gt_status'), 'Renamed 3');
+    assert.equal(max.shown('gt_status'), 'Renamed 3, Coloured 4');
 
     max.click('gt_rename');
     assert.equal(max.shown('gt_status'), 'Up to date');
@@ -289,6 +291,21 @@ describe('the device, run in a mini Max against a fake Live', () => {
     max.choose('gt_lock', 4);
     live.advance(DEBOUNCE);
     assert.deepEqual(live.names().slice(0, 5), ['Kick', 'Kick 01', 'Kick 02', 'Kick 03', 'Kick 04']);
+  });
+
+  it('colours the tracks in Shades from the start, and follows the Colours menu', () => {
+    const { live, max, ids } = device(drums());
+    live.userSetColor(ids.kick, 0xFF3636);
+    live.advance(DEBOUNCE);
+    // Kick's four tracks: two renamed, one with a name of its own, one locked.
+    assert.deepEqual(live.colors().slice(0, 5), [0xFF3636, 0xE2675A, 0xC6928B, 0xAF3333, 0]);
+    max.choose('gt_color', 1);
+    live.advance(DEBOUNCE);
+    assert.deepEqual(live.colors().slice(0, 5), [0xFF3636, 0xFF3636, 0xFF3636, 0xFF3636, 0]);
+    max.choose('gt_color', 0);
+    live.userSetColor(ids.kick, 0x10A4EE);
+    live.advance(DEBOUNCE);
+    assert.deepEqual(live.colors().slice(0, 5), [0x10A4EE, 0xFF3636, 0xFF3636, 0xFF3636, 0]);
   });
 
   it('survives Live banging live.thisdevice again, as it does when the device is saved', () => {

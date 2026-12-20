@@ -17,6 +17,9 @@
 //   answerOnInstall        does a new observer get the current value at once?
 //   wrapNamesInQuotes      does `get name` wrap names containing spaces in quotes?
 //   undoGroupsByTurn       do changes made in one call undo as one step?
+//   snapColor              (color) => the colour Live really keeps when a track
+//                          is given that one (Live keeps the nearest colour of
+//                          its palette)
 
 const SONG_ID = 1;
 const DEVICE_ID = 999999;
@@ -29,6 +32,7 @@ class FakeLive {
       answerOnInstall: true,
       wrapNamesInQuotes: false,
       undoGroupsByTurn: true,
+      snapColor: null,
       ...options,
     };
     this.song = { type: 'song' };
@@ -286,7 +290,7 @@ class FakeLive {
       this.undoStack.push({ turn: this.turn, restore: () => { target.userName = before; }, target, property });
     } else if (property === 'color') {
       const before = target.color;
-      target.color = value;
+      target.color = this.options.snapColor ? this.options.snapColor(value) : value;
       this.sets.push({ turn: this.turn, id: target.id, property, from: before, to: value });
       this.undoStack.push({ turn: this.turn, restore: () => { target.color = before; }, target, property });
     } else {

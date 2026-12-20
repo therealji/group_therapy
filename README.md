@@ -68,7 +68,7 @@ name it, so nothing is ever called `3-Group 1`.
 | Lone track | **Kick 1**, Kick | The name of a track that is alone in its group. |
 | Lock | **Ends in \***, `!`, `~`, `+`, No lock | A track whose name ends with this character is never renamed. |
 | Scope | **All groups**, This group | The whole set, or only the group that the device's own track belongs to. |
-| Inherit colour | on, **off** | Give each track the colour of its group. |
+| Colours | Off, As group, **Shades** | Off leaves track colours alone. As group gives each track its group's colour. Shades gives the tracks of a group different colours, starting from the shades of the group's own. See [Colours](#colours). |
 
 Defaults are in bold. The settings are saved with the set. They are kept out
 of Live's automation list on purpose.
@@ -107,10 +107,57 @@ regular expression, and `{n}` stands for the track's own position. Run
 - End a group's name with it (`Drums*`) and the tracks directly inside that
   group are left alone. Groups inside it are still handled, and in Full path
   style the group appears without the marker: `Drums Kick 1`.
-- Inherit colour skips locked tracks too.
+- Colours skip locked tracks too: a locked track keeps its colour.
 - For a marker the menu does not offer, send the script the message
   `setting marker <text>` from inside the patch. That one is not saved with
   the set.
+
+### Colours
+
+The Colours menu starts on Shades. Colouring is part of the same pass as
+renaming, so it runs with Auto-update and with Rename now, and again whenever
+you change a group's colour. With Auto-update on, that means the tracks inside
+your groups are recoloured as soon as you drop the device into a set; one undo
+takes it back. Set Colours to Off to keep your own colours.
+
+- **As group:** every track in a group gets the group's colour.
+- **Shades:** the tracks of a group get different colours by their place in
+  it. The first tracks take the other shades of the group's colour, then come
+  the shades of the next colour round the colour wheel, and so on. No track
+  takes the group's own colour, so the group always stands out from its
+  tracks.
+
+Live's colour chooser has 14 columns of five shades each: reds, oranges,
+browns, yellows, limes, greens, teals, cyans, two columns of blues, two of
+purples, pinks, and greys. Shades walks those columns from the group's own,
+left to right, and goes from the pinks back round to the reds.
+
+| Group colour | Its tracks get, in order |
+| --- | --- |
+| a red | the 4 other reds, 3 oranges, 5 yellows, 5 limes, 5 greens, and on round |
+| an orange | the 2 other oranges, 5 yellows, 5 limes, and on round |
+| a blue | the other blues, the purples, the pinks, then the reds, the oranges, and on round |
+| a grey | the 4 other greys, over and over |
+
+- **Browns are left out:** the whole brown column, and the two brown shades at
+  the bottom of the orange column. That leaves 57 colours besides the
+  group's own. A group with more tracks than that starts again from the first
+  colour.
+- **A group may still be brown.** Its tracks start at the next colour that is
+  allowed, the yellows.
+- **Colour goes by place.** Adding, deleting or moving a track shifts the
+  colours of the tracks after it, and a colour you give a track by hand is
+  replaced at the next pass. Lock the track's name to keep its colour; it
+  still takes up its place, so its neighbours do not change.
+- **Group tracks are never recoloured.** A group inside a group keeps the
+  colour you gave it, and its tracks follow that colour.
+- **Mode does not apply to colours.** Every unlocked track inside a group is
+  coloured, including tracks that Smart mode does not rename. Lock and Scope
+  apply as they do to names.
+
+To leave out other colours, or bring the browns back, edit `OMITTED_COLORS` at
+the top of [colors.js](colors.js) and run `npm test`, which also rebuilds the
+device. The chooser's 70 colours are listed in the same file.
 
 ### Undo
 
@@ -182,6 +229,10 @@ another group, while the device was absent, Smart mode sees `Kick 1` inside
   described under Locking.
 - **Changing a setting with Auto-update off does nothing** until you press
   Rename now.
+- **Colours overwrite colours you pick by hand** for tracks inside a group,
+  unless the track's name is locked, and Colours starts on Shades. Turning
+  Colours off leaves the colours as they are; it does not bring the old ones
+  back.
 - **The pass is a separate undo step** from the change that caused it, as
   described under Undo. Max for Live has no way to join the two.
 
@@ -200,7 +251,9 @@ Confirmed in the running app:
 Not checked in the app, only against the simulated Live in the tests:
 
 - dragging a track into or out of a group without changing the track order;
-- locked names, Inherit colour, Scope, and the number and nesting settings;
+- locked names, Scope, and the number and nesting settings;
+- the Colours menu: that Live keeps exactly the colours the device asks for,
+  and that the colours and names of one pass undo as one step;
 - Rename now, with the audio engine on or off;
 - names containing quote characters;
 - speed in a large set.
@@ -209,6 +262,7 @@ Not checked in the app, only against the simulated Live in the tests:
 
 ```
 planner.js        naming rules: a pure function, no Live API
+colors.js         Live's colour palette and the order of the Shades colours
 group_therapy.js  Live API layer: reads the set, calls the planner, applies
                   the result, watches Live
 patch.js          describes the Max patch and the controls
@@ -247,7 +301,7 @@ tracks whose names really change.
 | `live_set` | `tracks` | A track was added, deleted or moved, or a group was made or dissolved. |
 | each group track | `name` | The group was renamed. |
 | each track | `group_track` | Asked for once. Live 12.4 does not allow it, so membership is polled instead. |
-| each group track | `color` | Only while Inherit colour is on. |
+| each group track | `color` | Only while Colours is not Off. The group was recoloured. |
 
 It never watches the names of ordinary tracks. Those are the only names it
 writes, so its own renames cannot set off another pass.

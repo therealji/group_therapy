@@ -2,7 +2,8 @@
 
 // Builds everything in device/ from the sources:
 //
-//   GroupTherapy.js      planner.js and group_therapy.js joined into one script
+//   GroupTherapy.js      planner.js, colors.js and group_therapy.js joined into
+//                        one script
 //   GroupTherapy.maxpat  the patch, with that script embedded in its [v8] object
 //   GroupTherapy.amxd    the same patch as a Max Audio Effect, ready for Live
 //
@@ -51,12 +52,15 @@ function bundle({ trace = null } = {}) {
   const read = (name) => fs.readFileSync(path.join(__dirname, name), 'utf8').trimEnd();
   return [
     '// Group Therapy: the script for the [v8] object in GroupTherapy.amxd.',
-    '// Built by build.js from planner.js and group_therapy.js. Do not edit this',
-    '// file: change those two and run `npm run build`.',
+    '// Built by build.js from planner.js, colors.js and group_therapy.js. Do not',
+    '// edit this file: change those and run `npm run build`.',
     '',
     ...(trace ? tracer(trace) : []),
     '// ===== planner.js =====',
     read('planner.js'),
+    '',
+    '// ===== colors.js =====',
+    read('colors.js'),
     '',
     '// ===== group_therapy.js =====',
     read('group_therapy.js'),

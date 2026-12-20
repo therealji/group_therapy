@@ -64,9 +64,9 @@ const CONTROLS = [
     info: 'All groups in the set, or only the group that the track holding this device belongs to.',
   },
   {
-    name: 'color', kind: 'live.toggle', long: 'Inherit Colour', initial: 0,
-    at: [164, 116, 14, 14], label: ['Inherit colour', [182, 114, 128, 18]],
-    info: 'Give each track the colour of its group.',
+    name: 'color', kind: 'live.menu', long: 'Track Colours', items: ['Off', 'As group', 'Shades'], initial: 2,
+    at: [224, 114, 86, 18], label: ['Colours', [164, 114, 58, 18]],
+    info: 'Off leaves track colours alone. As group gives each track its group\'s colour. Shades gives the tracks of a group the other shades of its colour, then the colours that follow it round the colour wheel.',
   },
 ];
 
@@ -133,7 +133,7 @@ function describe(script) {
     saved_object_attributes: { parameter_enable: 0 },
     textfile: { text: script, filename: 'GroupTherapy.js', flags: 1, embed: 1, autowatch: 1 },
   });
-  note('The whole script lives inside this object (double-click to read it). It is built from planner.js and group_therapy.js.', 200, scriptY, 600);
+  note('The whole script lives inside this object (double-click to read it). It is built from planner.js, colors.js and group_therapy.js.', 200, scriptY, 600);
   wire(onLoad, 0, v8, 0);
 
   CONTROLS.forEach((control, i) => {
