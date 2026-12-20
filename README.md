@@ -1,0 +1,283 @@
+# Group Therapy
+
+A Max for Live device that names tracks after the group they are in. Tracks in
+a group called `Kick` become `Kick 1`, `Kick 2`, `Kick 3`, numbered top to
+bottom. It keeps the names up to date as you add, move, delete and regroup
+tracks, and it leaves names you chose yourself alone.
+
+## Requirements
+
+- Ableton Live 12 with Max for Live. Built and checked with Live 12.4.17
+  Suite, which bundles Max 9.1.5.
+- The device uses Max's `[v8]` object, which needs Max 9 (Live 12.1 or later).
+  The script itself is written in ES5, so it also loads in the older `[js]`
+  object if you change that one object in the patch.
+- **Live's audio engine has to be on for Auto-update.** When it is off, Live
+  shows an orange bar along the bottom of its window, and only the Rename now
+  button works. Click that bar to choose an audio device.
+- Node, only if you want to run the tests or rebuild the device. They use
+  Node's built-in test runner and were run with Node 23.
+
+## Install
+
+The device is one file: [device/GroupTherapy.amxd](device/GroupTherapy.amxd). The
+script is embedded in it.
+
+1. Copy `device/GroupTherapy.amxd` to somewhere permanent, for example the Max
+   Audio Effect folder of your User Library:
+   - macOS: `~/Music/Ableton/User Library/Presets/Audio Effects/Max Audio Effect/`
+   - Windows: `%USERPROFILE%\Documents\Ableton\User Library\Presets\Audio Effects\Max Audio Effect\`
+
+   These are Live's default locations; if you moved your User Library, Live's
+   Library settings show where it is. Live remembers where a device was loaded
+   from, so a set that uses it will look for it there.
+2. In Live, drag it from the browser onto any track. The master track is a
+   good home: it is never renamed and never deleted.
+3. One instance per set is enough.
+
+It is an audio effect that passes audio through unchanged. It also loads on an
+empty MIDI track.
+
+If you load it straight from `device/` instead, note that `npm run build` and
+`npm test` rewrite that file, so every set that loaded it from there gets the
+new version the next time it opens.
+
+## Use
+
+Name a group, and the tracks inside it are named after it about a fifth of a
+second later. From then on the device follows what you do:
+
+- rename the group, and its tracks follow;
+- add, delete, duplicate or reorder tracks, and the numbers close up;
+- move a track to another group, and it takes that group's name.
+
+A group that still has Live's own name (`3-Group`) is left alone until you
+name it, so nothing is ever called `3-Group 1`.
+
+### Controls
+
+| Control | Choices | What it does |
+| --- | --- | --- |
+| Mode | **Smart**, All | Smart renames only unnamed tracks and tracks the device named. All renames every track inside a group. |
+| Auto-update | **on**, off | Rename by itself when the set changes. When off, nothing changes until you press Rename now. |
+| Rename now | button | Runs one pass at once, whether Auto-update is on or off. |
+| Nested | **Inner**, Full path | For a group inside a group. Inner: `Kick 1`. Full path: `Drums Kick 1`. |
+| Separator | **A B**, A/B, A-B | What joins the group names in Full path style. |
+| Numbers | **1 2 3**, 01 if 10+, 01 02 03 | Plain numbers, two digits once a group has ten tracks, or always two digits. A padded group that reaches 100 tracks gets three. |
+| Start | From 0, **From 1** | The number of the first track in each group. |
+| Lone track | **Kick 1**, Kick | The name of a track that is alone in its group. |
+| Lock | **Ends in \***, `!`, `~`, `+`, No lock | A track whose name ends with this character is never renamed. |
+| Scope | **All groups**, This group | The whole set, or only the group that the device's own track belongs to. |
+| Inherit colour | on, **off** | Give each track the colour of its group. |
+
+Defaults are in bold. The settings are saved with the set. They are kept out
+of Live's automation list on purpose.
+
+The line at the bottom of the device shows the last result: `Up to date`,
+`Renamed 3`, `Coloured 2`, `Auto off`, or `Error: see Max Console`.
+
+### What Smart mode renames
+
+A track inside a named group is renamed if its name is one of these:
+
+- **A name Live gave it.** That is `<position>-<anything>`, such as `4-Audio`,
+  `7-MIDI`, `3-Operator` or `5-Amen Break`, where the number is the track's
+  own position in the set. Also the bare words `Audio` and `MIDI`.
+- **A default-track name using Live's `#` numbering.** If your Default Audio
+  Track is saved as `# AUDIO`, Live reports new tracks as `5 AUDIO`, and the
+  device treats `<position> AUDIO` and `<position> MIDI` as unnamed.
+- **A name the device gave it**, even after the group was renamed or the track
+  moved to another group.
+- **A name of the generated form for its current group**, `Kick 3` in group
+  `Kick`, whoever typed it.
+
+Anything else is a name you chose, and it is kept. Upper and lower case do not
+matter when matching Live's names.
+
+The lists of default names are at the top of [planner.js](planner.js)
+(`DEFAULT_NAME_PATTERNS` and `DEFAULT_GROUP_NAME_PATTERNS`). Each entry is a
+regular expression, and `{n}` stands for the track's own position. Run
+`npm test` after changing them; that also rebuilds the device.
+
+### Locking
+
+- End a track's name with the lock character (`Kick 2*`) and the device never
+  renames it, in either mode. Its number stays taken, so the next track
+  becomes `Kick 3`, not a second `Kick 2`.
+- End a group's name with it (`Drums*`) and the tracks directly inside that
+  group are left alone. Groups inside it are still handled, and in Full path
+  style the group appears without the marker: `Drums Kick 1`.
+- Inherit colour skips locked tracks too.
+- For a marker the menu does not offer, send the script the message
+  `setting marker <text>` from inside the patch. That one is not saved with
+  the set.
+
+### Undo
+
+One Cmd+Z (Ctrl+Z on Windows) takes back a whole pass, however many tracks it
+renamed. Live lists it as "Undo Change". The device does not redo a pass you
+undo; it waits until something else in the set changes.
+
+The pass is its own step, after yours. Rename a group and you get two steps:
+your rename, then the device's renames. So undoing the group rename takes two
+presses.
+
+## Edge cases
+
+| Case | What happens |
+| --- | --- |
+| Empty group | Nothing to rename. |
+| Group that only holds another group | The outer group names nothing. The inner group's tracks are `Kick 1` (Inner) or `Drums Kick 1` (Full path). |
+| Group with an empty or blank name | Its tracks are left alone. |
+| Group name ending in a number, `808 2` | Its tracks are `808 2 1`, `808 2 2`. A track called `808 2` in group `808` is track 2 of `808` and is never taken for part of group `808 2`: matching uses the exact group name. |
+| Two groups with the same name | Each numbers its own tracks from the start. |
+| Track moved to another group | It takes the new group's name and number, and the old group closes the gap. |
+| Track moved out of all groups | It keeps its name, and the device forgets it. Dragged back into `Kick`, `Kick 2` is picked up again; dragged into `Snare` instead, it counts as a name you chose. |
+| Generated name changed by hand | From then on it is your name and is kept, also when the group is renamed. All mode overwrites it. |
+| Return and master tracks | Never touched. The device only ever writes to ordinary tracks inside a group, never to a group track or a loose track. |
+| Quotes, unicode, spaces | Kept as they are. Spaces around a group name are trimmed; spaces inside it are kept. |
+| Large sets | Planning 1,040 tracks takes a few milliseconds. See Limitations for what was measured in Live. |
+| Saving and reopening | See below. |
+
+### Saving and reopening
+
+The device does not store what it named. When a set opens, it reads the track
+names and works out which ones are its own from their form.
+
+Why: a saved list of "tracks I named" would have to be matched back to the
+tracks by their Live ids, and Max's documentation does not agree with itself
+on whether those survive a reload. The Live API overview says ids are not
+stored and must be looked up again after loading; the `live.object` reference
+says they have persisted between launches since Live 8.2.2. This was not
+tested, and the device relies on neither. Reading the names needs no storage,
+and it cannot go stale if tracks were renamed while the device was switched
+off or missing.
+
+The cost: a change made while the device was not running is only followed for
+names that still fit their group. If a group was renamed, or a track moved to
+another group, while the device was absent, Smart mode sees `Kick 1` inside
+`BD` as a name you chose. Switch Mode to All for one pass to bring those back.
+
+## Limitations
+
+- **Auto-update needs Live's audio engine on.** With the engine off, Live
+  still reports changes but Max's timers stand still, so no pass runs. Rename
+  now does not use a timer and should still work; that was not checked.
+- **A track dragged into or out of a group can take a moment.** Live does not
+  report this to devices unless the track order changes too, so the device
+  checks group membership itself, 24 tracks every quarter second. In a
+  200-track set that is up to about two seconds.
+- **`<position>-<anything>` always counts as unnamed.** If you name the third
+  track `3-Bass` yourself, Smart mode treats it as a Live default while it
+  stays in third place. Name it `3 Bass` or `Bass 3`, or lock it.
+- **`Kick 7` typed by hand in group `Kick` is renumbered.** A name of the
+  generated form belongs to the device. Lock it to keep it.
+- **Tracks in an unnamed group are skipped** until you name the group.
+- **Scope "This group" does nothing** when the device sits on a return track,
+  the master, or a track outside any group.
+- **Two instances set to All groups both rename the same tracks.** With
+  different settings, the names depend on which one ran last. Use one
+  instance, or several set to This group on different groups.
+- **The lock character is one of four.** Any other needs the message
+  described under Locking.
+- **Changing a setting with Auto-update off does nothing** until you press
+  Rename now.
+- **The pass is a separate undo step** from the change that caused it, as
+  described under Undo. Max for Live has no way to join the two.
+
+### Checked in Live 12.4.17
+
+Confirmed in the running app:
+
+- the generated `.amxd` loads and its panel fits;
+- naming a group renames its tracks, about 0.2 s later;
+- tracks added to a group are named, and deleting one renumbers the rest;
+- a name the device does not recognise is kept;
+- one undo takes back a whole pass, and the device does not redo it;
+- a pass that changes nothing adds no undo step;
+- passes took 5 to 14 ms in a set of 4 to 9 tracks.
+
+Not checked in the app, only against the simulated Live in the tests:
+
+- dragging a track into or out of a group without changing the track order;
+- locked names, Inherit colour, Scope, and the number and nesting settings;
+- Rename now, with the audio engine on or off;
+- names containing quote characters;
+- speed in a large set.
+
+## Development
+
+```
+planner.js        naming rules: a pure function, no Live API
+group_therapy.js  Live API layer: reads the set, calls the planner, applies
+                  the result, watches Live
+patch.js          describes the Max patch and the controls
+build.js          writes the three files in device/
+device/           GroupTherapy.amxd, GroupTherapy.maxpat, GroupTherapy.js (generated)
+test/             Node tests, with a simulated Live and a small stand-in for Max
+```
+
+```bash
+npm test
+```
+
+runs everything: the planner, the Live layer against a simulated Live, and the
+patch itself wired up in a stand-in for Max. It rebuilds `device/` first.
+
+```bash
+npm run build
+```
+
+rebuilds `device/` only. Edit the sources, never the files in `device/`.
+
+The planner's contract:
+
+```
+plan(tracks, settings, previousState) -> { renames: [{ trackId, newName }], nextState }
+```
+
+`tracks` is a flat list in Live's order, `{ id, name, isFoldable, groupId }`.
+Running it twice changes nothing the second time, and it returns only the
+tracks whose names really change.
+
+### What the device watches in Live
+
+| Object | Property | Why |
+| --- | --- | --- |
+| `live_set` | `tracks` | A track was added, deleted or moved, or a group was made or dissolved. |
+| each group track | `name` | The group was renamed. |
+| each track | `group_track` | Asked for once. Live 12.4 does not allow it, so membership is polled instead. |
+| each group track | `color` | Only while Inherit colour is on. |
+
+It never watches the names of ordinary tracks. Those are the only names it
+writes, so its own renames cannot set off another pass.
+
+### Seeing what it does inside Live
+
+- Click the `report` message box in the patch to print the device's state to
+  the Max Console: track and observer counts, whether membership is observed
+  or polled, and how long the last pass took.
+- `node build.js --trace /absolute/path/trace.jsonl` builds a device that
+  appends one JSON line per event to that file: every notification from Live,
+  every pass with its renames, and every change of a track name. Create the
+  file empty first, and run `npm run build` afterwards to get the normal
+  device back.
+
+### Building the device by hand in Max
+
+`build.js` writes the `.amxd` directly. If a future Live refuses that file,
+make it in Max from `device/GroupTherapy.maxpat`:
+
+1. In Live, drag a blank **Max Audio Effect** onto a track and click the Edit
+   button in its title bar.
+2. In Max, choose File → Open and pick `device/GroupTherapy.maxpat`.
+3. In that window, leave Presentation Mode, unlock with Cmd+E, then Cmd+A and
+   Cmd+C.
+4. Switch to the blank device's window. Unlock it, press Cmd+A, Delete, then
+   Cmd+V.
+5. Double-click the `v8 GroupTherapy @embed 1` object. A window with the script
+   should open. If the Max Console says it cannot find `GroupTherapy`, copy
+   `device/GroupTherapy.js` next to where you save the device.
+6. Choose View → Patcher Inspector and tick **Open in Presentation**.
+7. Choose File → Save As, name it `GroupTherapy`, and save it in the Max Audio
+   Effect folder Max offers.
