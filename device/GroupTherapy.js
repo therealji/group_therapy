@@ -600,9 +600,24 @@ if (typeof module !== 'undefined' && module.exports) {
  *                           timer instead.
  *   group     color         Only while the Colours menu is not Off.
  *
+ * And for the clips, only while Clips is on:
+ *
+ *   track     color         The track's clips take the new colour.
+ *   track     arrangement_clips
+ *                           A clip was added to the track in the Arrangement,
+ *                           or moved onto it: the new clips are checked.
+ *   live_set view  detail_clip
+ *                           The clip shown in Clip View changed. That is the
+ *                           clip just selected, dropped or pasted, so it is
+ *                           checked against its track. Session clips have no
+ *                           cheaper signal: watching every slot would take
+ *                           one observer per track per scene.
+ *
  * It never watches the names of ordinary tracks. Those are the only names it
  * writes, so its own renames cannot set off another pass, and a pass you undo
- * stays undone until something else in the set changes.
+ * stays undone until something else in the set changes. The three clip
+ * signals never start a pass either: they only have clips checked against
+ * the colour their track already has.
  *
  * Live refuses changes made from inside a notification, so the callbacks only
  * take notes and start a timer. The timer restarts on every notification,
@@ -659,12 +674,19 @@ function createGroupTherapy(env) {
     };
     var autoUpdate = true;
     var colorStyle = 'shades';   // or 'off', or 'group': as the group. See colors.js
+    var clipsFollow = true;      // clips take the colour of their track
 
     var ready = false;
     var song = null;        // observes live_set tracks
     var reader = null;      // one reusable object for every read and write
     var locator = null;     // finds the track this device sits on
+    var view = null;        // observes live_set view detail_clip
     var debounce = null;
+    var wantPass = false;   // the timer is running for a pass, not just a clip check
+    var forceClips = false; // the next pass looks at every clip, whatever is remembered
+    var writing = false;    // a track colour is being set by this script right now
+    var detailPending = null;   // id of a clip shown in Clip View and not checked yet
+    var clipSnap = {};      // colour asked for a clip -> the colour Live then kept
     var poller = null;
     var tracer = null;
     var traceSeen = '';
@@ -672,13 +694,13 @@ function createGroupTherapy(env) {
     var pollCursor = 0;
 
     var trackIds = [];      // ids in Live's order, as strings
-    var known = {};         // id -> { id, foldable, groupId, name, color, observers, ... }
+    var known = {};         // id -> { id, foldable, groupId, name, color, clipsAs, observers, ... }
     var structureDirty = true;
     var membership = 'unknown';   // 'unknown' | 'observed' | 'polled'
     var membershipAnswered = false;
     var memory = null;      // the planner's nextState from the last pass
     var observerCount = 0;
-    var stats = { passes: 0, lastMs: 0, lastRenamed: 0, lastColored: 0, totalRenamed: 0 };
+    var stats = { passes: 0, clipChecks: 0, lastMs: 0, lastRenamed: 0, lastColored: 0, lastClips: 0, totalRenamed: 0 };
 
     // -------------------------------------------------------- small helpers
 
@@ -834,6 +856,15 @@ function createGroupTherapy(env) {
 
     function requestPass() {
         if (!ready) { return; }
+        wantPass = true;
+        debounce.cancel();
+        debounce.schedule(DEBOUNCE_MS);
+    }
+
+    // Only the clips need a look: no renaming, no track colours. If a pass
+    // is already due, the timer still runs that pass.
+    function requestClips() {
+        if (!ready) { return; }
         debounce.cancel();
         debounce.schedule(DEBOUNCE_MS);
     }
@@ -877,14 +908,44 @@ function createGroupTherapy(env) {
         if (before !== undefined && before !== groupId && autoUpdate) { requestPass(); }
     }
 
-    function onGroupColor(id, args) {
+    // A group's colour decides the colours of its tracks, so a change means
+    // a pass. An ordinary track's colour only decides the colour of its own
+    // clips: they are checked, and nothing else is touched.
+    function onColor(id, args) {
         var entry = known[id];
         var before, color;
         if (!entry || !isList(args) || args[0] !== 'color') { return; }
         color = toInt(args[1]);
         before = entry.color;
         entry.color = color;
-        if (before !== undefined && before !== color && autoUpdate && colorStyle !== 'off') { requestPass(); }
+        if (entry.foldable) {
+            if (before !== undefined && before !== color && autoUpdate && colorStyle !== 'off') { requestPass(); }
+            return;
+        }
+        note('notify', { what: 'color', id: id, color: color });
+        // `writing`: this script is setting the colour, and the same pass
+        // goes on to do the clips. `clipsAs` undefined: never checked yet,
+        // and the pass that created the entry does that.
+        if (writing || !autoUpdate || !clipsFollow) { return; }
+        if (entry.clipsAs !== undefined && entry.clipsAs !== color) { requestClips(); }
+    }
+
+    function onArrangement(id, args) {
+        var entry = known[id];
+        if (!entry || !isList(args) || args[0] !== 'arrangement_clips') { return; }
+        if (entry.arr === undefined) { return; }   // not looked at yet: the first look reads them all
+        note('notify', { what: 'arrangement_clips', id: id });
+        entry.arrDirty = true;
+        if (autoUpdate && clipsFollow) { requestClips(); }
+    }
+
+    function onDetailClip(args) {
+        var id;
+        if (!isList(args) || args[0] !== 'detail_clip') { return; }
+        id = parseGroupId(args);   // ["detail_clip", "id", 31] -> "31"; no clip -> null
+        note('notify', { what: 'detail_clip', id: id });
+        detailPending = id;
+        if (id !== null && autoUpdate && clipsFollow) { requestClips(); }
     }
 
     // Live answers a new observer at once with the current value. The first
@@ -909,13 +970,45 @@ function createGroupTherapy(env) {
         }
     }
 
+    // A group's colour is watched while the Colours menu is not Off; an
+    // ordinary track's colour and its Arrangement clips while Clips is on.
     function watchColor(entry) {
-        if (entry.foldable && colorStyle !== 'off' && !entry.observers.color) {
-            entry.observers.color = observe(entry.id, 'color', onGroupColor);
-        } else if (colorStyle === 'off' && entry.observers.color) {
+        var wantColor = entry.foldable ? (colorStyle !== 'off') : clipsFollow;
+        var wantClips = !entry.foldable && clipsFollow;
+        if (wantColor && !entry.observers.color) {
+            // Forget any colour noted while nobody was watching: Live's
+            // answer to the new observer, or the first read, replaces it.
+            entry.color = undefined;
+            entry.observers.color = observe(entry.id, 'color', onColor);
+        } else if (!wantColor && entry.observers.color) {
             release(entry.observers.color);
             entry.observers.color = null;
             entry.color = undefined;
+        }
+        if (wantClips && !entry.observers.arrangement) {
+            entry.observers.arrangement = observe(entry.id, 'arrangement_clips', onArrangement);
+        } else if (!wantClips && entry.observers.arrangement) {
+            release(entry.observers.arrangement);
+            entry.observers.arrangement = null;
+        }
+        if (!wantClips) {
+            // Whatever is remembered about the clips goes stale while they
+            // are not watched; switching Clips back on looks at all of them.
+            entry.clipsAs = undefined;
+            entry.arr = undefined;
+            entry.arrDirty = false;
+        }
+    }
+
+    function watchView() {
+        if (ready && clipsFollow && !view) {
+            view = new LiveAPI(onDetailClip, 'live_set view');
+            view.property = 'detail_clip';
+            observerCount++;
+        } else if (!(ready && clipsFollow) && view) {
+            release(view);
+            view = null;
+            detailPending = null;
         }
     }
 
@@ -926,13 +1019,14 @@ function createGroupTherapy(env) {
             groupId: undefined,
             name: undefined,
             color: undefined,
-            observers: { name: null, membership: null, color: null }
+            clipsAs: undefined,     // the track colour its clips were last brought in line with
+            arr: undefined,         // ids of the Arrangement clips seen at the last look
+            arrDirty: false,        // Live said the Arrangement clips changed since
+            observers: { name: null, membership: null, color: null, arrangement: null }
         };
         known[id] = entry;
-        if (entry.foldable) {
-            entry.observers.name = observe(id, 'name', onGroupName);
-            watchColor(entry);
-        }
+        if (entry.foldable) { entry.observers.name = observe(id, 'name', onGroupName); }
+        watchColor(entry);
         watchMembership(entry);
         return entry;
     }
@@ -941,7 +1035,8 @@ function createGroupTherapy(env) {
         release(entry.observers.name);
         release(entry.observers.membership);
         release(entry.observers.color);
-        entry.observers = { name: null, membership: null, color: null };
+        release(entry.observers.arrangement);
+        entry.observers = { name: null, membership: null, color: null, arrangement: null };
     }
 
     // Brings `known` in line with the set: new tracks get observers, deleted
@@ -1072,6 +1167,15 @@ function createGroupTherapy(env) {
         return false;
     }
 
+    // With Scope on "This group": the group everything is limited to, or
+    // null when the device is not inside one.
+    function scopeRootOf(used) {
+        var deviceTrack;
+        if (used.scope !== 'group' || used.scopeTrackId === null || !hasOwn(known, used.scopeTrackId)) { return null; }
+        deviceTrack = known[used.scopeTrackId];
+        return deviceTrack.foldable ? deviceTrack.id : deviceTrack.groupId;
+    }
+
     // Colours the tracks inside groups. "group" gives each track its group's
     // colour. "shades" gives the tracks of a group different colours by their
     // place in it: shades of the group's colour first, then the next colours
@@ -1079,16 +1183,11 @@ function createGroupTherapy(env) {
     // anything carrying the lock marker is left alone, as with names.
     function applyColors(tracks, used) {
         var usingScope = used.scope === 'group';
-        var scopeRoot = null;
+        var scopeRoot = scopeRootOf(used);
         var changed = 0;
         var places = {};      // group id -> how many of its tracks have gone by
         var rotations = {};   // group id -> the colours for its tracks, in order
-        var i, track, entry, group, deviceTrack, color, place, wanted, list;
-
-        if (usingScope && used.scopeTrackId !== null && hasOwn(known, used.scopeTrackId)) {
-            deviceTrack = known[used.scopeTrackId];
-            scopeRoot = deviceTrack.foldable ? deviceTrack.id : deviceTrack.groupId;
-        }
+        var i, track, entry, group, color, place, wanted, list;
 
         for (i = 0; i < tracks.length; i++) {
             track = tracks[i];
@@ -1113,30 +1212,156 @@ function createGroupTherapy(env) {
                 if (list.length) { wanted = list[place % list.length]; }
             }
 
+            entry = known[track.id];
             color = toInt(point(reader, track.id).get('color'));
+            if (entry) { entry.color = color; }
             if (color === wanted) { continue; }
 
             // Live keeps the nearest colour of its own palette. Should that
             // ever differ from the colour asked for, asking again would
             // change nothing and only pile up undo steps.
-            entry = known[track.id];
             if (entry && entry.colorAsked === wanted && entry.colorGot === color) { continue; }
 
-            point(reader, track.id).set('color', wanted);
+            writing = true;
+            try {
+                point(reader, track.id).set('color', wanted);
+            } finally {
+                writing = false;
+            }
             changed++;
             if (entry) {
                 entry.colorAsked = wanted;
                 entry.colorGot = toInt(point(reader, track.id).get('color'));
+                entry.color = entry.colorGot;   // the clip check below goes by this
             }
         }
         return changed;
     }
 
-    function describe(renamed, colored, dry) {
+    // ---------------------------------------------------------------- clips
+
+    // The reader is on a clip. Returns 1 if the clip had to be recoloured.
+    function paintClip(color) {
+        var current = toInt(reader.get('color'));
+        if (current === color) { return 0; }
+        // Live keeps the nearest colour of the clip palette. Should that ever
+        // differ from the track's colour, asking again would change nothing
+        // and only pile up undo steps.
+        if (hasOwn(clipSnap, color) && clipSnap[color] === current) { return 0; }
+        reader.set('color', color);
+        if (!hasOwn(clipSnap, color)) { clipSnap[color] = toInt(reader.get('color')); }
+        return 1;
+    }
+
+    // Every clip of one track: its Session slots, then its Arrangement clips.
+    // Returns how many were recoloured, or null if the track is no longer at
+    // `index` in the track list.
+    function paintTrack(entry, index, color, scenes) {
+        var prefix = 'live_set tracks ' + index;
+        var changed = 0;
+        var ids, i;
+        reader.goto(prefix);
+        if (String(toInt(reader.id)) !== entry.id) { return null; }
+        for (i = 0; i < scenes; i++) {
+            reader.goto(prefix + ' clip_slots ' + i + ' clip');
+            if (toInt(reader.id) !== 0) { changed += paintClip(color); }
+        }
+        ids = parseIds(point(reader, entry.id).get('arrangement_clips'));
+        entry.arr = {};
+        for (i = 0; i < ids.length; i++) {
+            entry.arr[ids[i]] = true;
+            point(reader, ids[i]);
+            changed += paintClip(color);
+        }
+        return changed;
+    }
+
+    // Only the Arrangement clips that were not there at the last look. A
+    // track can hold hundreds of clips, and Live reports every edit.
+    function paintNewArrangementClips(entry, color) {
+        var ids = parseIds(point(reader, entry.id).get('arrangement_clips'));
+        var seen = entry.arr || {};
+        var next = {};
+        var changed = 0;
+        var i;
+        for (i = 0; i < ids.length; i++) {
+            next[ids[i]] = true;
+            if (!hasOwn(seen, ids[i])) {
+                point(reader, ids[i]);
+                changed += paintClip(color);
+            }
+        }
+        entry.arr = next;
+        return changed;
+    }
+
+    function colorOfTrack(entry, fresh) {
+        if (fresh || entry.color === undefined) { entry.color = toInt(point(reader, entry.id).get('color')); }
+        return entry.color;
+    }
+
+    // The clip shown in Clip View, if Live reported a new one since the last
+    // look: the clip the user just selected, dropped or pasted.
+    function paintDetailClip(usingScope, scopeRoot) {
+        var id = detailPending;
+        var path, match, entry, color;
+        detailPending = null;
+        if (id === null) { return 0; }
+        point(reader, id);
+        path = String(reader.unquotedpath || reader.path || '').replace(/"/g, '');
+        match = /^live_set tracks (\d+) (?:clip_slots \d+ clip|arrangement_clips \d+)$/.exec(path);
+        if (!match) { return 0; }   // gone again, or not a clip this device colours
+        locator.goto('live_set tracks ' + match[1]);
+        entry = known[String(toInt(locator.id))];
+        if (!entry || entry.foldable || !groupIsInScope(entry.groupId, scopeRoot, usingScope)) { return 0; }
+        color = colorOfTrack(entry, false);
+        point(reader, id);
+        return paintClip(color);
+    }
+
+    // Gives clips the colour of their track. A track's clips are looked at
+    // when its colour is not the one they were last given, when the track is
+    // new to this script, or when `force` says to look at everything; beyond
+    // that only the clips Live pointed at. Locked names do not matter here:
+    // a locked track keeps its colour, and its clips still follow it.
+    function applyClips(used, force) {
+        var usingScope = used.scope === 'group';
+        var scopeRoot = scopeRootOf(used);
+        var scenes = -1;
+        var changed = 0;
+        var i, entry, color, painted;
+        for (i = 0; i < trackIds.length; i++) {
+            entry = known[trackIds[i]];
+            if (!entry || entry.foldable) { continue; }   // a group track holds no clips
+            if (!groupIsInScope(entry.groupId, scopeRoot, usingScope)) { continue; }
+            color = colorOfTrack(entry, force);
+            if (force || entry.clipsAs !== color) {
+                if (scenes < 0) { scenes = toInt(song.getcount('scenes')); }
+                painted = paintTrack(entry, i, color, scenes);
+                if (painted === null) {
+                    structureDirty = true;   // the track list moved on: the next pass sorts it out
+                    continue;
+                }
+                changed += painted;
+                entry.clipsAs = color;
+                entry.arrDirty = false;
+            } else if (entry.arrDirty) {
+                changed += paintNewArrangementClips(entry, color);
+                entry.arrDirty = false;
+            }
+        }
+        changed += paintDetailClip(usingScope, scopeRoot);
+        return changed;
+    }
+
+    // The status line is short: clips are only mentioned when nothing else
+    // changed. `report` has all three numbers.
+    function describe(renamed, colored, clips, dry) {
         var parts = [];
         if (dry) { return 'Auto off'; }
         if (renamed) { parts.push('Renamed ' + renamed); }
         if (colored) { parts.push('Coloured ' + colored); }
+        if (!parts.length && clips) { return 'Coloured ' + clips + (clips === 1 ? ' clip' : ' clips'); }
         return parts.length ? parts.join(', ') : 'Up to date';
     }
 
@@ -1149,8 +1374,10 @@ function createGroupTherapy(env) {
         var dry = !manual && !autoUpdate;
         var renamed = 0;
         var colored = 0;
+        var clips = 0;
         var used, tracks, result;
         if (!ready) { return; }
+        wantPass = false;
         try {
             if (structureDirty || manual) { syncStructure(); }
             used = currentSettings();
@@ -1159,14 +1386,21 @@ function createGroupTherapy(env) {
             if (!dry) {
                 renamed = applyRenames(result.renames);
                 if (colorStyle !== 'off') { colored = applyColors(tracks, used); }
+                // In the same call as the names and track colours, so that
+                // one undo takes back all three.
+                if (clipsFollow) {
+                    clips = applyClips(used, !!manual || forceClips);
+                    forceClips = false;
+                }
             }
             memory = result.nextState;
             stats.passes++;
             stats.lastRenamed = renamed;
             stats.lastColored = colored;
+            stats.lastClips = clips;
             stats.totalRenamed += renamed;
             stats.lastMs = now() - started;
-            showStatus(describe(renamed, colored, dry));
+            showStatus(describe(renamed, colored, clips, dry));
             note('pass', {
                 manual: !!manual,
                 dry: dry,
@@ -1174,6 +1408,7 @@ function createGroupTherapy(env) {
                 tracks: trackIds.length,
                 membership: membership,
                 observers: observerCount,
+                clips: clips,
                 renames: dry ? [] : result.renames
             });
         } catch (e) {
@@ -1185,22 +1420,56 @@ function createGroupTherapy(env) {
         ensurePoll();
     }
 
+    // A look at the clips only, after one of the clip signals. It never
+    // renames or recolours a track, so it cannot redo a pass that was undone.
+    // When every clip already has its track's colour, as after an undo, it
+    // writes nothing and leaves the status line alone.
+    function clipCheck() {
+        var started = now();
+        var clips;
+        if (!ready || !autoUpdate || !clipsFollow) { return; }
+        if (structureDirty) {   // the track list is out of date: that takes a pass
+            pass(false);
+            return;
+        }
+        try {
+            clips = applyClips(currentSettings(), false);
+            stats.clipChecks++;
+            if (clips) {
+                stats.lastClips = clips;
+                showStatus(describe(0, 0, clips, false));
+            }
+            note('clips', { ms: now() - started, clips: clips });
+        } catch (e) {
+            // Whatever was not reached keeps its old note, so the next
+            // signal for that track tries again.
+            note('error', { message: String(e) });
+            log('Group Therapy: clip check failed: ' + e + '\n');
+            showStatus('Error: see Max Console');
+        }
+    }
+
+    function onTimer() {
+        if (wantPass) { pass(false); } else { clipCheck(); }
+    }
+
     // ----------------------------------------------------------- public API
 
     // Call once Live says the device is loaded (live.thisdevice): the Live
     // API cannot be used before that.
     function init() {
         if (ready) { dispose(); }
-        debounce = new Task(function () { pass(false); }, owner);
+        debounce = new Task(onTimer, owner);
         poller = new Task(pollMembership, owner);
         reader = new LiveAPI(noop, 'live_set');
         locator = new LiveAPI(noop, 'live_set');
         structureDirty = true;
         ready = true;
-        note('init', { settings: settings, autoUpdate: autoUpdate, colorStyle: colorStyle });
+        note('init', { settings: settings, autoUpdate: autoUpdate, colorStyle: colorStyle, clips: clipsFollow });
         song = new LiveAPI(onTracks, 'live_set');
         song.property = 'tracks';
         observerCount++;
+        watchView();
         showStatus('Starting');
         if (trace) {
             traceSeen = '';
@@ -1224,6 +1493,11 @@ function createGroupTherapy(env) {
         trackIds = [];
         if (song) { release(song); }
         song = null;
+        if (view) { release(view); }
+        view = null;
+        detailPending = null;
+        wantPass = false;
+        forceClips = false;
         reader = null;
         locator = null;
         membership = 'unknown';
@@ -1233,7 +1507,7 @@ function createGroupTherapy(env) {
     // A control changed. Numbers are positions in the control's list of
     // choices; the names themselves ("smart", "path", ...) work too.
     function setting(name, value) {
-        var before = JSON.stringify([settings, autoUpdate, colorStyle]);
+        var before = JSON.stringify([settings, autoUpdate, colorStyle, clipsFollow]);
         var id, n;
         switch (String(name)) {
         case 'mode': settings.mode = pick(MODES, value, settings.mode); break;
@@ -1241,7 +1515,12 @@ function createGroupTherapy(env) {
         case 'separator': settings.pathSeparator = pick(SEPARATORS, value, settings.pathSeparator); break;
         case 'padding': settings.padding = pick(PADDINGS, value, settings.padding); break;
         case 'single': settings.singleStyle = pick(SINGLE_STYLES, value, settings.singleStyle); break;
-        case 'scope': settings.scope = pick(SCOPES, value, settings.scope); break;
+        case 'scope':
+            n = settings.scope;
+            settings.scope = pick(SCOPES, value, settings.scope);
+            // Other tracks are in reach now: look at all their clips.
+            if (settings.scope !== n) { forceClips = true; }
+            break;
         case 'start':
             n = parseInt(value, 10);
             settings.startAt = (n === 0) ? 0 : 1;
@@ -1260,11 +1539,18 @@ function createGroupTherapy(env) {
                 if (hasOwn(known, id)) { watchColor(known[id]); }
             }
             break;
+        case 'clips':
+            clipsFollow = toInt(value) !== 0;
+            for (id in known) {
+                if (hasOwn(known, id)) { watchColor(known[id]); }
+            }
+            watchView();
+            break;
         default:
             log('Group Therapy: unknown setting "' + name + '"\n');
             return;
         }
-        if (!ready || JSON.stringify([settings, autoUpdate, colorStyle]) === before) { return; }
+        if (!ready || JSON.stringify([settings, autoUpdate, colorStyle, clipsFollow]) === before) { return; }
         if (String(name) === 'auto') {
             // Switched on: catch up with whatever changed meanwhile. Switched
             // off: the pass that follows changes nothing and reports "Auto off".
@@ -1299,11 +1585,14 @@ function createGroupTherapy(env) {
             membership: membership,
             autoUpdate: autoUpdate,
             colorStyle: colorStyle,
+            clips: clipsFollow,
             settings: settings,
             passes: stats.passes,
+            clipChecks: stats.clipChecks,
             totalRenamed: stats.totalRenamed,
             lastRenamed: stats.lastRenamed,
             lastColored: stats.lastColored,
+            lastClips: stats.lastClips,
             lastMs: stats.lastMs
         };
         log('Group Therapy: ' + JSON.stringify(info) + '\n');
@@ -1327,7 +1616,7 @@ function createGroupTherapy(env) {
 //   rename                  the "Rename now" button
 //   report                  print what it is doing to the Max Console
 //
-// The outlet sends a short status line ("Renamed 3", "Up to date"), one word
+// The outlet sends a short status line ("Renamed 3", "Coloured 2 clips"), one word
 // per list item so a comment box shows it without quotes.
 // ---------------------------------------------------------------------------
 
@@ -1340,7 +1629,7 @@ var gtHost = this;
 // so the script starts from what the device shows, whatever order Max and
 // Live wake things up in.
 var GT_CONTROLS = ['mode', 'auto', 'nested', 'separator', 'padding', 'single',
-    'start', 'lock', 'scope', 'color'];
+    'start', 'lock', 'scope', 'color', 'clips'];
 
 function gtReadControls() {
     var i, box, value, home;

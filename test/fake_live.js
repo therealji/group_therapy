@@ -3,8 +3,9 @@
 // A stand-in for Live and Max, just big enough to run group_therapy.js in Node.
 //
 // It models the track list (with Live's automatic "<position>-<kind>" names),
-// LiveAPI objects and observers, Max's Task timers on a virtual clock, and an
-// undo history. It also keeps Live's rules and records every breach in
+// the clips on each track (Session slots and the Arrangement), the clip shown
+// in Clip View, LiveAPI objects and observers, Max's Task timers on a virtual
+// clock, and an undo history. It also keeps Live's rules and records every breach in
 // `violations`: changing the set from inside a notification, reading an
 // object that no longer exists, and sending a raw quote character.
 //
@@ -20,9 +21,13 @@
 //   snapColor              (color) => the colour Live really keeps when a track
 //                          is given that one (Live keeps the nearest colour of
 //                          its palette)
+//   snapClipColor          the same, for a clip
+//   observableArrangement  can a track's arrangement_clips be observed?
+//   moveKeepsClipId        does a clip moved to another track keep its id?
 
 const SONG_ID = 1;
 const DEVICE_ID = 999999;
+const VIEW_ID = 999998;
 
 class FakeLive {
   constructor(options = {}) {
@@ -33,9 +38,15 @@ class FakeLive {
       wrapNamesInQuotes: false,
       undoGroupsByTurn: true,
       snapColor: null,
+      snapClipColor: null,
+      observableArrangement: true,
+      moveKeepsClipId: false,
       ...options,
     };
     this.song = { type: 'song' };
+    this.view = { type: 'view' };
+    this.detailClip = null;   // the clip shown in Clip View
+    this.scenes = 0;          // grows to hold the lowest clip put in a slot
     this.device = { type: 'device' };
     this.deviceHost = { master: true };
     this.tracks = [];
@@ -51,7 +62,7 @@ class FakeLive {
     this.statuses = [];
     this.violations = [];
     this.sets = [];
-    this.calls = { created: 0, get: 0, set: 0, observe: 0 };
+    this.calls = { created: 0, get: 0, set: 0, observe: 0, goto: 0 };
     this.failNextSet = false;
   }
 
@@ -71,6 +82,8 @@ class FakeLive {
         isFoldable: isGroup,
         groupId,
         color: 0,
+        slots: [],            // Session clips by scene; a hole is an empty slot
+        arrangement: [],      // Arrangement clips
       });
       if (isGroup) this.load(node.children, id);
     }
@@ -93,6 +106,52 @@ class FakeLive {
     return this.tracks.map((track) => track.color);
   }
 
+  // ---- clips ------------------------------------------------------------
+
+  /** Every clip of a track: its Session clips by scene, then its Arrangement clips. */
+  clipsOf(track) {
+    return [...track.slots.filter(Boolean), ...track.arrangement];
+  }
+
+  clip(id) {
+    for (const track of this.tracks) {
+      const found = this.clipsOf(track).find((clip) => clip.id === id);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  trackOfClip(clip) {
+    return this.tracks.find((track) => this.clipsOf(track).includes(clip)) || null;
+  }
+
+  /** The colours of a track's clips, Session first; of every track's when no id is given. */
+  clipColors(trackId) {
+    if (trackId === undefined) return this.tracks.map((track) => this.clipsOf(track).map((clip) => clip.color));
+    return this.clipsOf(this.track(trackId)).map((clip) => clip.color);
+  }
+
+  place(track, clip, where) {
+    if (where === 'arrangement') {
+      track.arrangement.push(clip);
+    } else {
+      track.slots[where] = clip;
+      this.scenes = Math.max(this.scenes, where + 1);
+    }
+  }
+
+  /**
+   * Puts a clip on a track without anyone being told: for building a set
+   * before the device loads. `where` is a scene number or 'arrangement'. A new
+   * clip has its track's colour, as in Live, unless `color` says otherwise.
+   */
+  putClip(trackId, where, color) {
+    const track = this.track(trackId);
+    const clip = { type: 'clip', id: this.nextId++, color: color === undefined ? track.color : color };
+    this.place(track, clip, where);
+    return clip.id;
+  }
+
   /** Where the device sits: { track: id }, { return: index } or { master: true }. */
   placeDevice(host) {
     this.deviceHost = host;
@@ -111,15 +170,64 @@ class FakeLive {
 
   userSetColor(id, color) {
     const track = this.track(id);
+    const before = track.color;
     this.turn++;
     track.color = color;
+    this.undoStack.push({ turn: this.turn, restore: () => { track.color = before; }, target: track, property: 'color' });
     this.notify(track, 'color');
+  }
+
+  /** Makes or records a clip. Live shows the new clip in Clip View. */
+  userAddClip(trackId, where, color) {
+    this.turn++;
+    const id = this.putClip(trackId, where, color);
+    if (where === 'arrangement') this.notify(this.track(trackId), 'arrangement_clips');
+    this.show(this.clip(id));
+    return id;
+  }
+
+  /** Drags a clip to another track or slot. It keeps its colour, and Live shows it in Clip View. */
+  userMoveClip(clipId, trackId, where) {
+    const old = this.clip(clipId);
+    const from = this.trackOfClip(old);
+    const to = this.track(trackId);
+    this.turn++;
+    const wasArranged = from.arrangement.includes(old);
+    if (wasArranged) from.arrangement.splice(from.arrangement.indexOf(old), 1);
+    else delete from.slots[from.slots.indexOf(old)];
+    // To Live the clip at the new place is a new object, with a new id.
+    const clip = this.options.moveKeepsClipId ? old : { ...old, id: this.nextId++ };
+    this.place(to, clip, where);
+    if (wasArranged) this.notify(from, 'arrangement_clips');
+    if (where === 'arrangement') this.notify(to, 'arrangement_clips');
+    this.show(clip);
+    return clip.id;
+  }
+
+  /** Clicks a clip, which shows it in Clip View. */
+  userSelectClip(clipId) {
+    this.turn++;
+    this.show(this.clip(clipId));
+  }
+
+  userSetClipColor(clipId, color) {
+    const clip = this.clip(clipId);
+    const before = clip.color;
+    this.turn++;
+    clip.color = color;
+    this.undoStack.push({ turn: this.turn, restore: () => { clip.color = before; }, target: clip, property: 'color' });
+  }
+
+  show(clip) {
+    if (this.detailClip === clip) return;
+    this.detailClip = clip;
+    this.notify(this.view, 'detail_clip');
   }
 
   userAdd({ kind = 'Audio', name = null, isFoldable = false, groupId = null } = {}, index = this.tracks.length) {
     const id = this.nextId++;
     this.turn++;
-    this.tracks.splice(index, 0, { type: 'track', id, userName: name, kind, isFoldable, groupId, color: 0 });
+    this.tracks.splice(index, 0, { type: 'track', id, userName: name, kind, isFoldable, groupId, color: 0, slots: [], arrangement: [] });
     this.notify(this.song, 'tracks');
     return id;
   }
@@ -210,27 +318,53 @@ class FakeLive {
   resolve(path) {
     let match;
     if (path === 'live_set') return this.song;
+    if (path === 'live_set view') return this.view;
     if (path === 'this_device') return this.device;
     if ((match = /^id (\d+)$/.exec(path))) return this.byId(Number(match[1]));
     if ((match = /^live_set tracks (\d+)$/.exec(path))) return this.tracks[Number(match[1])] || null;
+    if ((match = /^live_set tracks (\d+) clip_slots (\d+) clip$/.exec(path))) {
+      const track = this.tracks[Number(match[1])];
+      // A slot past the last scene does not exist; Live complains about the path.
+      if (track && Number(match[2]) >= this.scenes) this.violations.push(`no such clip slot: "${path}"`);
+      return (track && track.slots[Number(match[2])]) || null;
+    }
     throw new Error(`fake Live does not know the path "${path}"`);
   }
 
   byId(id) {
     if (id === SONG_ID) return this.song;
     if (id === DEVICE_ID) return this.device;
-    return this.track(id);
+    if (id === VIEW_ID) return this.view;
+    return this.track(id) || this.clip(id);
   }
 
   idOf(target) {
     if (!target) return 0;
     if (target === this.song) return SONG_ID;
     if (target === this.device) return DEVICE_ID;
-    return this.tracks.includes(target) ? target.id : 0;
+    if (target === this.view) return VIEW_ID;
+    return this.exists(target) ? target.id : 0;
+  }
+
+  /** Is this track or clip still in the set? */
+  exists(target) {
+    if (!target) return false;
+    if (target.type === 'track') return this.tracks.includes(target);
+    if (target.type === 'clip') return this.trackOfClip(target) !== null;
+    return true;
   }
 
   pathOf(target) {
     if (target === this.song) return 'live_set';
+    if (target === this.view) return 'live_set view';
+    if (target && target.type === 'clip') {
+      const track = this.trackOfClip(target);
+      if (!track) return '';
+      const home = `live_set tracks ${this.tracks.indexOf(track)}`;
+      return track.arrangement.includes(target)
+        ? `${home} arrangement_clips ${track.arrangement.indexOf(target)}`
+        : `${home} clip_slots ${track.slots.indexOf(target)} clip`;
+    }
     if (target === this.device) {
       if ('track' in this.deviceHost) return `live_set tracks ${this.tracks.indexOf(this.track(this.deviceHost.track))} devices 0`;
       if ('return' in this.deviceHost) return `live_set return_tracks ${this.deviceHost.return} devices 0`;
@@ -241,9 +375,11 @@ class FakeLive {
 
   isObservable(target, property) {
     if (target === this.song) return property === 'tracks';
+    if (target === this.view) return property === 'detail_clip';
     if (target && target.type === 'track') {
       if (property === 'name' || property === 'color') return true;
       if (property === 'group_track') return this.options.observableMembership;
+      if (property === 'arrangement_clips') return this.options.observableArrangement;
     }
     return false;
   }
@@ -254,18 +390,27 @@ class FakeLive {
   }
 
   read(target, property) {
-    if (!target || (target.type === 'track' && !this.tracks.includes(target))) {
+    if (!this.exists(target)) {
       this.violations.push(`read "${property}" from an object that is gone`);
       return undefined;
     }
     if (target === this.song && property === 'tracks') return this.tracks.flatMap((track) => ['id', track.id]);
+    if (target === this.view && property === 'detail_clip') return ['id', this.idOf(this.detailClip)];
     if (target.type === 'track') {
       if (property === 'name') return [this.wireName(this.nameOf(target))];
       if (property === 'is_foldable') return [target.isFoldable ? 1 : 0];
       if (property === 'group_track') return ['id', target.groupId || 0];
       if (property === 'color') return [target.color];
+      if (property === 'arrangement_clips') return target.arrangement.flatMap((clip) => ['id', clip.id]);
     }
+    if (target.type === 'clip' && property === 'color') return [target.color];
     throw new Error(`fake Live cannot read "${property}"`);
+  }
+
+  count(target, child) {
+    if (target === this.song && child === 'scenes') return this.scenes;
+    if (target === this.song && child === 'tracks') return this.tracks.length;
+    throw new Error(`fake Live cannot count "${child}"`);
   }
 
   write(target, property, value) {
@@ -275,6 +420,13 @@ class FakeLive {
     }
     if (this.inNotification) {
       this.violations.push('Changes cannot be triggered by notifications');
+      return;
+    }
+    if (target && target.type === 'clip' && this.exists(target) && property === 'color') {
+      const before = target.color;
+      target.color = this.options.snapClipColor ? this.options.snapClipColor(value) : value;
+      this.sets.push({ turn: this.turn, id: target.id, clip: true, property, from: before, to: value });
+      this.undoStack.push({ turn: this.turn, restore: () => { target.color = before; }, target, property });
       return;
     }
     if (!target || target.type !== 'track' || !this.tracks.includes(target)) {
@@ -323,10 +475,15 @@ class FakeLive {
         this._callback = callback;
         this._target = null;
         this._property = '';
-        if (path) this.goto(path);
+        if (path) this._land(path);
       }
 
       goto(path) {
+        live.calls.goto++;
+        this._land(path);
+      }
+
+      _land(path) {
         this._target = live.resolve(String(path));
         this._callback(['id', this.id]);   // Live reports the object it landed on
       }
@@ -368,6 +525,11 @@ class FakeLive {
       get(property) {
         live.calls.get++;
         return live.read(this._target, property);
+      }
+
+      getcount(child) {
+        live.calls.get++;
+        return live.count(this._target, child);
       }
 
       set(property, value) {

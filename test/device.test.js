@@ -40,6 +40,7 @@ const EXPECTED = {
   lock: { kind: 'live.menu', initial: 0, means: [{ lockMarker: '*' }, { lockMarker: '!' }, { lockMarker: '~' }, { lockMarker: '+' }, { lockMarker: '' }] },
   scope: { kind: 'live.menu', initial: 0, means: [{ scope: 'all' }, { scope: 'group' }] },
   color: { kind: 'live.menu', initial: 2, means: [{ colorStyle: 'off' }, { colorStyle: 'group' }, { colorStyle: 'shades' }] },
+  clips: { kind: 'live.toggle', initial: 1, means: [{ clips: false }, { clips: true }] },
 };
 
 const lives = [];
@@ -55,10 +56,11 @@ afterEach(() => {
 });
 
 /** The device as built, loaded into a fake set. */
-function device(outline, { stored, controlsSpeak, settle = true } = {}) {
+function device(outline, { stored, controlsSpeak, prepare, settle = true } = {}) {
   const live = new FakeLive();
   lives.push(live);
   live.load(outline);
+  if (prepare) prepare(live);
   const max = new MiniMax(patcher(), live, { stored });
   maxes.push(max);
   max.load({ controlsSpeak });
@@ -68,11 +70,11 @@ function device(outline, { stored, controlsSpeak, settle = true } = {}) {
     const line = live.console[live.console.length - 1];
     return JSON.parse(line.replace(/^Group Therapy: /, ''));
   };
-  /** What the script believes, flattened: planner settings, auto-update and the colour style. */
+  /** What the script believes, flattened: planner settings, auto-update, the colour style and clip colours. */
   const believes = () => {
     const info = report();
     const choices = Object.fromEntries(CHOICES.map((key) => [key, info.settings[key]]));
-    return { ...choices, autoUpdate: info.autoUpdate, colorStyle: info.colorStyle };
+    return { ...choices, autoUpdate: info.autoUpdate, colorStyle: info.colorStyle, clips: info.clips };
   };
   return { live, max, ids: live.ids, report, believes };
 }
@@ -120,12 +122,13 @@ describe('GroupTherapy.maxpat', () => {
     assert.equal(patch.CONTROLS.length, Object.keys(EXPECTED).length, 'a control was added: describe it in EXPECTED');
   });
 
-  it('starts in Smart mode with auto-update on, Inner names and Shades colours', () => {
+  it('starts in Smart mode with auto-update on, Inner names, Shades colours and clip colours on', () => {
     const { believes } = device(drums());
     assert.deepEqual(believes(), {
       ...SMART,
       autoUpdate: true,
       colorStyle: 'shades',
+      clips: true,
     });
   });
 
@@ -250,17 +253,18 @@ describe('the device, run in a mini Max against a fake Live', () => {
   }
 
   it('picks up the values saved with the set, however Max wakes the controls', () => {
-    const stored = { gt_mode: 1, gt_auto: 0, gt_nested: 1, gt_separator: 2, gt_padding: 2, gt_start: 0, gt_single: 1, gt_lock: 1, gt_scope: 1, gt_color: 1 };
+    const stored = { gt_mode: 1, gt_auto: 0, gt_nested: 1, gt_separator: 2, gt_padding: 2, gt_start: 0, gt_single: 1, gt_lock: 1, gt_scope: 1, gt_color: 1, gt_clips: 0 };
     const expected = {
       ...SMART,
       mode: 'all', nestedStyle: 'path', pathSeparator: '-', padding: 'always', startAt: 0,
       singleStyle: 'plain', lockMarker: '!', scope: 'group',
-      autoUpdate: false, colorStyle: 'group',
+      autoUpdate: false, colorStyle: 'group', clips: false,
     };
     for (const controlsSpeak of [true, false]) {
       const { believes, max } = device(drums(), { stored, controlsSpeak });
       assert.deepEqual(believes(), expected, `controls speak at load: ${controlsSpeak}`);
       assert.equal(max.named('gt_auto').value, 0, 'loading must not flip a switch');
+      assert.equal(max.named('gt_clips').value, 0, 'loading must not flip a switch');
       assert.equal(max.named('gt_color').value, 1, 'loading must not change a menu');
     }
   });
@@ -306,6 +310,37 @@ describe('the device, run in a mini Max against a fake Live', () => {
     live.userSetColor(ids.kick, 0x10A4EE);
     live.advance(DEBOUNCE);
     assert.deepEqual(live.colors().slice(0, 5), [0x10A4EE, 0xFF3636, 0xFF3636, 0xFF3636, 0]);
+  });
+
+  it('gives clips their track\'s colour from the start, and follows the Clips switch', () => {
+    const PINK = 0xFF39D4;
+    const GREEN = 0x3DC300;
+    const { live, max, ids } = device(drums(), {
+      prepare: (l) => {
+        l.track(l.ids.kick).color = 0xFF3636;
+        l.putClip(l.ids.k1, 0, PINK);
+        l.putClip(l.ids.k1, 'arrangement', PINK);
+        l.putClip(l.ids.loose, 2, PINK);
+      },
+    });
+    // k1 is the first track of a red group; `loose` is in no group and keeps colour 0.
+    assert.deepEqual(live.clipColors(ids.k1), [0xE2675A, 0xE2675A]);
+    assert.deepEqual(live.clipColors(ids.loose), [0]);
+    assert.equal(max.shown('gt_status'), 'Renamed 3, Coloured 4');
+
+    live.userSetColor(ids.loose, GREEN);
+    live.advance(DEBOUNCE);
+    assert.deepEqual(live.clipColors(ids.loose), [GREEN]);
+    assert.equal(max.shown('gt_status'), 'Coloured 1 clip');
+
+    max.choose('gt_clips', 0);
+    live.userSetColor(ids.loose, PINK);
+    live.advance(5000);
+    assert.deepEqual(live.clipColors(ids.loose), [GREEN], 'Clips off: left alone');
+
+    max.choose('gt_clips', 1);
+    live.advance(DEBOUNCE);
+    assert.deepEqual(live.clipColors(ids.loose), [PINK]);
   });
 
   it('survives Live banging live.thisdevice again, as it does when the device is saved', () => {

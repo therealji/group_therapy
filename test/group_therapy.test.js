@@ -33,10 +33,10 @@ afterEach(() => {
  *   prepare   (live) => {} to touch the set before the device loads
  *   settle    false to stop before the load-time pass
  */
-// Colours are off here unless a test asks for them: most of these tests are
-// about names, and count what the device reads and writes.
+// Colours and clip colours are off here unless a test asks for them: most of
+// these tests are about names, and count what the device reads and writes.
 function boot(outline, { live: liveOptions, settings: asked = {}, device, prepare, settle = true } = {}) {
-  const settings = { color: 0, ...asked };
+  const settings = { color: 0, clips: 0, ...asked };
   const live = new FakeLive(liveOptions);
   lives.push(live);
   live.load(outline);
@@ -607,6 +607,369 @@ describe('colour shades', () => {
     live.userAdd({}, 4);
     live.advance(DEBOUNCE);
     assert.equal(colourWrites(), 2, 'the colour Live kept is accepted');
+  });
+});
+
+describe('clip colours', () => {
+  const RED = 0xFF3636;
+  const REDS = [0xE2675A, 0xC6928B, 0xAF3333, 0xFF94A6];     // what Shades gives a red group's tracks
+  const BLUE = 0x10A4EE;
+  const GREEN = 0x3DC300;
+  const PINK = 0xFF39D4;
+  const hex = (list) => list.map((item) => (Array.isArray(item) ? hex(item) : item.toString(16).toUpperCase().padStart(6, '0')));
+  const clips = (outline, options = {}) => boot(outline, { ...options, settings: { clips: 1, ...options.settings } });
+
+  // Kick (red) holds k1 and k2; `loose` is blue and in no group. Every clip
+  // starts in a colour that is not its track's.
+  const paintSet = (live) => {
+    const { kick, k1, k2, loose } = live.ids;
+    live.track(kick).color = RED;
+    live.track(k1).color = BLUE;
+    live.track(k2).color = BLUE;
+    live.track(loose).color = BLUE;
+    live.putClip(k1, 0, GREEN);
+    live.putClip(k1, 2, GREEN);
+    live.putClip(k1, 'arrangement', PINK);
+    live.putClip(k2, 1, PINK);
+    live.putClip(loose, 0, GREEN);
+    live.putClip(loose, 'arrangement', GREEN);
+  };
+  const clipWrites = (live) => live.sets.filter((change) => change.clip);
+
+  it('is what the script does unless told otherwise', () => {
+    const live = new FakeLive();
+    lives.push(live);
+    live.load(kickAndLoose());
+    assert.equal(createGroupTherapy(live.env()).report().clips, true);
+  });
+
+  it('gives every clip its track\'s colour when the device loads, in a group or not', () => {
+    const { live } = clips(kickAndLoose(), { prepare: paintSet });
+    assert.deepEqual(hex(live.clipColors()), hex([[], [BLUE, BLUE, BLUE], [BLUE], [BLUE, BLUE]]));
+    assert.equal(clipWrites(live).length, 6);
+    assert.equal(live.status, 'Renamed 2');
+  });
+
+  // The same set with every clip already in its track's colour, as Live makes them.
+  const matchingSet = (live) => {
+    paintSet(live);
+    for (const track of live.tracks) for (const clip of live.clipsOf(track)) clip.color = track.color;
+  };
+
+  it('follows the colours Shades gives the tracks, in the same pass and the same undo', () => {
+    const { live, therapy } = clips(kickAndLoose(), { prepare: matchingSet, settings: { color: 2 } });
+    assert.deepEqual(hex(live.colors()), hex([RED, REDS[0], REDS[1], BLUE]));
+    assert.deepEqual(hex(live.clipColors()), hex([[], [REDS[0], REDS[0], REDS[0]], [REDS[1]], [BLUE, BLUE]]));
+    assert.equal(live.status, 'Renamed 2, Coloured 2');
+    assert.equal(therapy.report().lastClips, 4);
+    assert.equal(new Set(live.sets.map((change) => change.turn)).size, 1, 'names, track colours and clips in one go');
+
+    live.advance(60000);
+    assert.equal(therapy.report().clipChecks, 0, 'its own track colours do not send it back to the clips');
+
+    assert.equal(live.undo(), 8, 'two names, two track colours and four clips in one step');
+    live.advance(60000);
+    assert.deepEqual(live.names(), ['Kick', '2-Audio', '3-Audio', '4-Audio']);
+    assert.deepEqual(hex(live.colors()), hex([RED, BLUE, BLUE, BLUE]));
+    assert.deepEqual(hex(live.clipColors()), hex([[], [BLUE, BLUE, BLUE], [BLUE], [BLUE, BLUE]]));
+    assert.equal(live.sets.length, 8, 'the undone pass stays undone, clips included');
+    assert.equal(therapy.report().passes, 1);
+  });
+
+  it('after an undo, clips that never matched their track take the colour the track went back to', () => {
+    const { live, therapy } = clips(kickAndLoose(), { prepare: paintSet, settings: { color: 2 } });
+    assert.equal(live.undo(), 10, 'two names, two track colours and six clips in one step');
+    live.advance(60000);
+    assert.deepEqual(live.names(), ['Kick', '2-Audio', '3-Audio', '4-Audio'], 'the names stay undone');
+    assert.deepEqual(hex(live.colors()), hex([RED, BLUE, BLUE, BLUE]), 'and so do the track colours');
+    // k1 and k2 changed colour in the undo, so their clips were looked at again.
+    assert.deepEqual(hex(live.clipColors()), hex([[], [BLUE, BLUE, BLUE], [BLUE], [GREEN, GREEN]]));
+    assert.equal(therapy.report().passes, 1);
+
+    assert.equal(live.undo(), 4);
+    live.advance(60000);
+    assert.deepEqual(hex(live.clipColors()), hex([[], [GREEN, GREEN, PINK], [PINK], [GREEN, GREEN]]));
+    assert.equal(live.sets.length, 14, 'and then it rests');
+  });
+
+  it('follows a track whose colour you change by hand, without running a pass', () => {
+    const { live, therapy, ids } = clips(kickAndLoose(), { prepare: paintSet });
+    const before = live.sets.length;
+    live.userSetColor(ids.loose, PINK);
+    live.advance(DEBOUNCE - 1);
+    assert.deepEqual(hex(live.clipColors(ids.loose)), hex([BLUE, BLUE]), 'not before the debounce time');
+    live.advance(1);
+    assert.deepEqual(hex(live.clipColors(ids.loose)), hex([PINK, PINK]));
+    assert.equal(live.status, 'Coloured 2 clips');
+    assert.equal(live.sets.length - before, 2, 'only the two clips of that track');
+    assert.equal(therapy.report().passes, 1);
+    assert.equal(therapy.report().clipChecks, 1);
+
+    live.userSetColor(ids.k2, GREEN);
+    live.advance(DEBOUNCE);
+    assert.deepEqual(hex(live.clipColors(ids.k2)), hex([GREEN]));
+    assert.equal(live.status, 'Coloured 1 clip');
+  });
+
+  it('follows the tracks of a group when the group\'s colour changes', () => {
+    const { live, ids } = clips(kickAndLoose(), { prepare: paintSet, settings: { color: 2 } });
+    const before = live.sets.length;
+    live.userSetColor(ids.kick, BLUE);
+    live.advance(DEBOUNCE);
+    const [first, second] = live.colors().slice(1, 3);
+    assert.notEqual(first, REDS[0]);
+    assert.deepEqual(hex(live.clipColors()), hex([[], [first, first, first], [second], [BLUE, BLUE]]));
+    assert.equal(new Set(live.sets.slice(before).map((change) => change.turn)).size, 1);
+  });
+
+  it('takes two undos to take back a colour changed by hand, and then rests', () => {
+    const { live, ids } = clips(kickAndLoose(), { prepare: paintSet });
+    live.userSetColor(ids.loose, PINK);
+    live.advance(DEBOUNCE);
+    const writes = live.sets.length;
+
+    assert.equal(live.undo(), 2, 'first the clips');
+    live.advance(60000);
+    assert.deepEqual(hex(live.clipColors(ids.loose)), hex([BLUE, BLUE]));
+    assert.equal(live.track(ids.loose).color, PINK);
+    assert.equal(live.sets.length, writes, 'no tug of war over the clips');
+
+    assert.equal(live.undo(), 1, 'then the track');
+    live.advance(60000);
+    assert.equal(live.track(ids.loose).color, BLUE);
+    assert.deepEqual(hex(live.clipColors(ids.loose)), hex([BLUE, BLUE]));
+    assert.equal(live.sets.length, writes, 'nothing left to do');
+  });
+
+  it('keeps a locked track\'s colour, and has its clips follow that colour', () => {
+    const outline = [g('Kick', [auto('Audio', 'k1'), t('Thump*', 'locked')], 'kick')];
+    const { live, ids } = clips(outline, {
+      settings: { color: 2 },
+      prepare: (l) => {
+        l.track(l.ids.kick).color = RED;
+        l.track(l.ids.locked).color = GREEN;
+        l.putClip(l.ids.locked, 0, PINK);
+      },
+    });
+    assert.deepEqual(hex(live.colors()), hex([RED, REDS[0], GREEN]));
+    assert.deepEqual(hex(live.clipColors(ids.locked)), hex([GREEN]));
+  });
+
+  it('recolours a Session clip dragged in from another track, once Live shows it in Clip View', () => {
+    const { live, ids } = clips(kickAndLoose(), { prepare: paintSet });
+    live.userSetColor(ids.loose, PINK);
+    live.advance(DEBOUNCE);
+    const [, , , clip] = live.clipsOf(live.track(ids.k1)).map((c) => c.id).concat(live.clipsOf(live.track(ids.loose)).map((c) => c.id));
+    const moved = live.userMoveClip(clip, ids.k1, 5);
+    assert.equal(live.clip(moved).color, PINK, 'a moved clip keeps its colour in Live');
+    live.advance(DEBOUNCE);
+    assert.equal(live.clip(moved).color, BLUE);
+    assert.equal(live.status, 'Coloured 1 clip');
+  });
+
+  it('recolours a clip that lands on a track in the Arrangement', () => {
+    for (const observableArrangement of [true, false]) {
+      const { live, ids } = clips(kickAndLoose(), { prepare: paintSet, live: { observableArrangement } });
+      live.userSetColor(ids.loose, PINK);
+      live.advance(DEBOUNCE);
+      const clip = live.track(ids.loose).arrangement[0].id;
+      const moved = live.userMoveClip(clip, ids.k2, 'arrangement');
+      live.advance(DEBOUNCE);
+      assert.equal(live.clip(moved).color, BLUE, `arrangement_clips observable: ${observableArrangement}`);
+    }
+  });
+
+  it('looks only at the new clips when an Arrangement changes', () => {
+    const { live, therapy, ids } = clips(kickAndLoose(), {
+      prepare: (l) => {
+        l.track(l.ids.loose).color = BLUE;
+        for (let i = 0; i < 200; i++) l.putClip(l.ids.loose, 'arrangement');
+      },
+    });
+    assert.equal(clipWrites(live).length, 0);
+    live.calls.get = 0; live.calls.goto = 0;
+    live.detailClip = null;
+    const added = live.putClip(ids.loose, 'arrangement', PINK);
+    live.turn++;
+    live.notify(live.track(ids.loose), 'arrangement_clips');     // split, pasted, recorded: no clip is shown
+    live.advance(DEBOUNCE);
+    assert.equal(live.clip(added).color, BLUE);
+    assert.ok(live.calls.get <= 4, `the list, the new clip's colour, and the colour Live kept: ${live.calls.get} reads`);
+    assert.equal(therapy.report().clipChecks, 1);
+  });
+
+  it('brings a clip you coloured by hand back to its track\'s colour at the next look', () => {
+    const { live, therapy, ids } = clips(kickAndLoose(), { prepare: paintSet });
+    const [first, second] = live.clipsOf(live.track(ids.k1));
+    live.userSetClipColor(first.id, PINK);
+    live.userSetClipColor(second.id, PINK);
+    live.advance(60000);
+    assert.equal(first.color, PINK, 'a clip\'s own colour is not watched');
+
+    live.userSelectClip(first.id);
+    live.advance(DEBOUNCE);
+    assert.deepEqual(hex([first.color, second.color]), hex([BLUE, PINK]), 'the clip shown in Clip View');
+
+    therapy.renameNow();
+    assert.equal(second.color, BLUE, 'Rename now looks at every clip');
+  });
+
+  it('respects the scope', () => {
+    const { live, therapy, ids } = clips(kickAndSnare(), {
+      settings: { scope: 1 },
+      device: 'k1',
+      prepare: (l) => {
+        for (const id of ['k1', 'k2', 's1', 'loose']) {
+          l.track(l.ids[id]).color = BLUE;
+          l.putClip(l.ids[id], 0, GREEN);
+        }
+      },
+    });
+    assert.deepEqual(hex(live.clipColors()), hex([[], [BLUE], [BLUE], [], [GREEN], [GREEN]]));
+    live.userSetColor(ids.s1, PINK);
+    live.advance(DEBOUNCE);
+    assert.deepEqual(hex(live.clipColors(ids.s1)), hex([GREEN]), 'outside the device\'s group');
+
+    therapy.setting('scope', 0);
+    live.advance(DEBOUNCE);
+    assert.deepEqual(hex(live.clipColors()), hex([[], [BLUE], [BLUE], [], [PINK], [BLUE]]));
+  });
+
+  it('with Clips off, leaves clips alone and watches nothing for them', () => {
+    const { live, therapy, ids } = boot(kickAndLoose(), { prepare: paintSet });
+    const idle = therapy.report().observers;
+    assert.equal(clipWrites(live).length, 0);
+
+    therapy.setting('clips', 1);
+    live.advance(DEBOUNCE);
+    assert.deepEqual(hex(live.clipColors()), hex([[], [BLUE, BLUE, BLUE], [BLUE], [BLUE, BLUE]]));
+    // per ordinary track its colour and its Arrangement clips, and the clip shown in Clip View
+    assert.equal(therapy.report().observers, idle + 3 * 2 + 1);
+    assert.equal(live.observers.size, idle + 7);
+
+    therapy.setting('clips', 0);
+    live.advance(DEBOUNCE);
+    assert.equal(therapy.report().observers, idle);
+    assert.equal(live.observers.size, idle);
+    const writes = live.sets.length;
+    live.userSetColor(ids.loose, PINK);
+    live.userAddClip(ids.k1, 4, GREEN);
+    live.advance(60000);
+    assert.equal(live.sets.length, writes);
+
+    therapy.setting('clips', 1);
+    live.advance(DEBOUNCE);
+    assert.deepEqual(hex(live.clipColors()), hex([[], [BLUE, BLUE, BLUE, BLUE], [BLUE], [PINK, PINK]]), 'switched back on: every clip is looked at');
+  });
+
+  it('still works if observers do not answer at once with the current value', () => {
+    const { live, ids } = clips(kickAndLoose(), { prepare: paintSet, live: { answerOnInstall: false } });
+    assert.deepEqual(hex(live.clipColors()), hex([[], [BLUE, BLUE, BLUE], [BLUE], [BLUE, BLUE]]));
+    live.userSetColor(ids.loose, PINK);
+    live.advance(DEBOUNCE);
+    assert.deepEqual(hex(live.clipColors(ids.loose)), hex([PINK, PINK]));
+  });
+
+  it('goes by the track\'s colour as it is when Clips is switched on, not as it was', () => {
+    const outline = [g('Kick', [auto('Audio', 'k1')], 'kick')];
+    const { live, therapy, ids } = boot(outline, {
+      settings: { color: 2 },
+      live: { answerOnInstall: false },
+      prepare: (l) => { l.track(l.ids.kick).color = RED; l.putClip(l.ids.k1, 0, GREEN); },
+    });
+    assert.equal(live.track(ids.k1).color, REDS[0]);
+    live.userRename(ids.k1, 'Mine*');          // locked: Shades leaves its colour alone from here on
+    live.userSetColor(ids.k1, PINK);
+    therapy.setting('clips', 1);
+    live.advance(DEBOUNCE);
+    assert.deepEqual(hex(live.clipColors(ids.k1)), hex([PINK]));
+  });
+
+  it('with auto-update off, waits for Rename now', () => {
+    const { live, therapy, ids } = clips(kickAndLoose(), { prepare: paintSet, settings: { auto: 0 } });
+    live.userSetColor(ids.loose, PINK);
+    live.advance(60000);
+    assert.equal(clipWrites(live).length, 0);
+    therapy.renameNow();
+    assert.deepEqual(hex(live.clipColors()), hex([[], [BLUE, BLUE, BLUE], [BLUE], [PINK, PINK]]));
+
+    live.userSetColor(ids.k2, GREEN);
+    live.advance(60000);
+    assert.deepEqual(hex(live.clipColors(ids.k2)), hex([BLUE]));
+    therapy.setting('auto', 1);
+    live.advance(DEBOUNCE);
+    assert.deepEqual(hex(live.clipColors(ids.k2)), hex([GREEN]), 'caught up when auto-update comes back on');
+  });
+
+  it('looks at the clips of a track made after the device loaded', () => {
+    const { live, ids } = clips(kickAndLoose(), { prepare: paintSet });
+    const id = live.userAdd({ groupId: ids.kick }, 3);
+    live.track(id).color = PINK;
+    live.putClip(id, 1, GREEN);
+    live.advance(DEBOUNCE);
+    assert.deepEqual(hex(live.clipColors(id)), hex([PINK]));
+  });
+
+  it('does not keep asking when Live settles on a slightly different clip colour', () => {
+    const { live, therapy, ids } = clips(kickAndLoose(), {
+      prepare: paintSet,
+      live: { snapClipColor: (color) => (color === BLUE ? 0x10A4EF : color) },
+    });
+    assert.equal(clipWrites(live).length, 6);
+    therapy.renameNow();
+    live.userSelectClip(live.clipsOf(live.track(ids.k1))[0].id);
+    live.advance(DEBOUNCE);
+    assert.equal(clipWrites(live).length, 6, 'the colour Live kept is accepted');
+  });
+
+  it('reads each clip slot once at load, one track\'s slots after a colour change, and nothing while idle', (context) => {
+    const outline = Array.from({ length: 5 }, (_, i) => g(`Bus ${i}`, Array.from({ length: 10 }, (_unused, j) => auto('Audio', `t${i}_${j}`)), `bus${i}`));
+    const { live, ids } = clips(outline, {
+      prepare: (l) => {
+        for (const track of l.tracks) {
+          if (track.isFoldable) continue;
+          for (let scene = 1; scene < 20; scene += 2) l.putClip(track.id, scene);
+        }
+      },
+    });
+    context.diagnostic(`load, 50 tracks x 20 scenes: ${live.calls.goto} path lookups, ${live.calls.get} reads, ${live.calls.set} writes`);
+    assert.equal(live.calls.goto, 50 * 21, 'each track and each of its slots');
+    assert.equal(clipWrites(live).length, 0);
+
+    live.calls.get = 0; live.calls.goto = 0;
+    live.userSetColor(ids.t3_4, PINK);
+    live.advance(DEBOUNCE);
+    context.diagnostic(`one track recoloured: ${live.calls.goto} path lookups, ${live.calls.get} reads`);
+    assert.equal(live.calls.goto, 21);
+    assert.equal(clipWrites(live).length, 10);
+
+    live.calls.get = 0; live.calls.goto = 0;
+    live.advance(60000);
+    assert.equal(live.calls.get + live.calls.goto, 0, 'idle means idle');
+  });
+
+  it('reports a failed clip check and recovers', () => {
+    const { live, ids } = clips(kickAndLoose(), { prepare: paintSet });
+    live.failNextSet = true;
+    live.userSetColor(ids.loose, PINK);
+    live.advance(DEBOUNCE);
+    assert.equal(live.status, 'Error: see Max Console');
+    assert.ok(live.console.some((line) => /clip check failed/.test(line)));
+    live.userSetColor(ids.loose, GREEN);
+    live.advance(DEBOUNCE);
+    assert.deepEqual(hex(live.clipColors(ids.loose)), hex([GREEN, GREEN]));
+  });
+
+  it('lets go of everything when the device is removed', () => {
+    const { live, therapy, ids } = clips(kickAndLoose(), { prepare: paintSet });
+    therapy.dispose();
+    assert.equal(live.observers.size, 0);
+    assert.equal(live.timers.size, 0);
+    const writes = live.sets.length;
+    live.userSetColor(ids.loose, PINK);
+    live.userSelectClip(live.clipsOf(live.track(ids.k1))[0].id);
+    live.advance(60000);
+    assert.equal(live.sets.length, writes);
   });
 });
 

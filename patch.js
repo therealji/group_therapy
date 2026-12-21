@@ -24,8 +24,13 @@ const CONTROLS = [
   },
   {
     name: 'auto', kind: 'live.toggle', long: 'Auto Update', initial: 1,
-    at: [164, 28, 14, 14], label: ['Auto-update', [182, 26, 128, 18]],
+    at: [164, 28, 14, 14], label: ['Auto-update', [182, 26, 66, 18]],
     info: 'Rename by itself whenever tracks or groups change. When off, use Rename now.',
+  },
+  {
+    name: 'clips', kind: 'live.toggle', long: 'Clip Colours', initial: 1,
+    at: [252, 28, 14, 14], label: ['Clips', [270, 26, 40, 18]],
+    info: 'Give every clip the colour of its track, and keep it that way when the track\'s colour changes.',
   },
   {
     name: 'nested', kind: 'live.menu', long: 'Nested Groups', items: ['Inner', 'Full path'], initial: 0,

@@ -3,7 +3,8 @@
 A Max for Live device that names tracks after the group they are in. Tracks in
 a group called `Kick` become `Kick 1`, `Kick 2`, `Kick 3`, numbered top to
 bottom. It keeps the names up to date as you add, move, delete and regroup
-tracks, and it leaves names you chose yourself alone.
+tracks, and it leaves names you chose yourself alone. It also colours the
+tracks of each group, and gives every clip the colour of its track.
 
 ## Requirements
 
@@ -69,6 +70,7 @@ name it, so nothing is ever called `3-Group 1`.
 | Lock | **Ends in \***, `!`, `~`, `+`, No lock | A track whose name ends with this character is never renamed. |
 | Scope | **All groups**, This group | The whole set, or only the group that the device's own track belongs to. |
 | Colours | Off, As group, **Shades** | Off leaves track colours alone. As group gives each track its group's colour. Shades gives the tracks of a group different colours, starting from the shades of the group's own. See [Colours](#colours). |
+| Clips | **on**, off | Gives every clip the colour of its track, and keeps it that way when the track's colour changes. See [Clip colours](#clip-colours). |
 
 Defaults are in bold. The settings are saved with the set. They are kept out
 of Live's automation list on purpose.
@@ -164,6 +166,32 @@ To leave out other colours, or bring any of these back, edit `OMITTED_COLORS` at
 the top of [colors.js](colors.js) and run `npm test`, which also rebuilds the
 device. The chooser's 70 colours are listed in the same file.
 
+### Clip colours
+
+With Clips on, every clip has the colour of its track. That goes for Session
+clips and Arrangement clips, on tracks inside groups and on tracks outside
+them.
+
+- **When the device loads**, and whenever you press Rename now, every clip is
+  brought in line with its track.
+- **When a track's colour changes**, its clips follow. A colour you pick by
+  hand is followed about a fifth of a second later. A colour the Colours menu
+  gives a track is followed in the same pass.
+- **When a clip arrives on a track** in another colour, it takes the track's
+  colour. In the Arrangement, Live tells the device about the new clip. In
+  the Session, the device goes by the clip Live shows in Clip View, which is
+  the clip you just dropped, pasted or clicked.
+- **A clip you colour by hand** goes back to its track's colour the next time
+  the device looks at it: when you click it again, when its track changes
+  colour, or on Rename now. Switch Clips off to colour clips yourself.
+- **Locked tracks:** a locked name keeps the track's own name and colour, and
+  its clips still follow that colour.
+- **Scope applies:** on This group, only the clips of that group's tracks
+  follow.
+- **Colours can be Off.** Clips then follow whatever colours you give your
+  tracks.
+- **Not covered:** clips in take lanes.
+
 ### Undo
 
 One Cmd+Z (Ctrl+Z on Windows) takes back a whole pass, however many tracks it
@@ -173,6 +201,15 @@ undo; it waits until something else in the set changes.
 The pass is its own step, after yours. Rename a group and you get two steps:
 your rename, then the device's renames. So undoing the group rename takes two
 presses.
+
+Clip colours changed in a pass are part of that pass's step. When clips follow
+a colour you gave a track by hand, that is a step of its own after yours, so
+that also takes two presses.
+
+One case differs. If clips did not have their track's colour before a pass,
+and you undo that pass, the clips of the tracks whose colour went back are
+given that colour a moment later, as one more step. The names and track
+colours stay undone.
 
 ## Edge cases
 
@@ -238,6 +275,14 @@ another group, while the device was absent, Smart mode sees `Kick 1` inside
   unless the track's name is locked, and Colours starts on Shades. Turning
   Colours off leaves the colours as they are; it does not bring the old ones
   back.
+- **Clips overwrites clip colours you pick by hand**, on every track in the
+  set, and it starts on. Switching it off leaves the clips as they are; it
+  does not bring the old colours back.
+- **A Session clip moved to another track is only noticed when Live shows it
+  in Clip View.** If one is missed, Rename now brings it in line.
+- **Loading and Rename now look at every clip slot** while Clips is on: 1,000
+  lookups for 50 tracks and 20 scenes. How long that takes in a large set was
+  not measured.
 - **The pass is a separate undo step** from the change that caused it, as
   described under Undo. Max for Live has no way to join the two.
 
@@ -259,6 +304,8 @@ Not checked in the app, only against the simulated Live in the tests:
 - locked names, Scope, and the number and nesting settings;
 - the Colours menu: that Live keeps exactly the colours the device asks for,
   and that the colours and names of one pass undo as one step;
+- Clips: everything about clip colours, including whether Live reports a
+  Session clip dragged to another track as the clip shown in Clip View;
 - Rename now, with the audio engine on or off;
 - names containing quote characters;
 - speed in a large set.
@@ -307,9 +354,14 @@ tracks whose names really change.
 | each group track | `name` | The group was renamed. |
 | each track | `group_track` | Asked for once. Live 12.4 does not allow it, so membership is polled instead. |
 | each group track | `color` | Only while Colours is not Off. The group was recoloured. |
+| each ordinary track | `color` | Only while Clips is on. The track's clips take the new colour. |
+| each ordinary track | `arrangement_clips` | Only while Clips is on. A clip was added to the track in the Arrangement, or moved onto it. |
+| `live_set view` | `detail_clip` | Only while Clips is on. The clip shown in Clip View changed: the one just selected, dropped or pasted. |
 
 It never watches the names of ordinary tracks. Those are the only names it
-writes, so its own renames cannot set off another pass.
+writes, so its own renames cannot set off another pass. The three Clips rows
+never start a pass either: they only have clips checked against the colour
+their track already has.
 
 ### Seeing what it does inside Live
 
