@@ -137,6 +137,26 @@ describe('auto-update', () => {
     assert.deepEqual(live.names(), ['Kick', 'Kick 1', 'Kick 2', '4-Audio']);
   });
 
+  it('keeps a note after a dash while the number follows the track', () => {
+    const { live, ids } = boot([g('Kick', [auto('Audio', 'k1'), auto('Audio', 'k2'), auto('Audio', 'k3')], 'kick')]);
+    live.userRename(ids.k3, 'Kick 3 - Sub');
+    live.advance(5000);
+    assert.deepEqual(live.names(), ['Kick', 'Kick 1', 'Kick 2', 'Kick 3 - Sub']);
+
+    live.userMove(ids.k3, 1);
+    live.advance(DEBOUNCE);
+    assert.deepEqual(live.names(), ['Kick', 'Kick 1 - Sub', 'Kick 2', 'Kick 3']);
+
+    live.userAdd({ groupId: ids.kick }, 1);
+    live.advance(DEBOUNCE);
+    assert.deepEqual(live.names(), ['Kick', 'Kick 1', 'Kick 2 - Sub', 'Kick 3', 'Kick 4']);
+
+    // One undo takes the pass back, note and all, and it stays undone.
+    assert.equal(live.undo(), 4);
+    live.advance(5000);
+    assert.deepEqual(live.names(), ['Kick', '2-Audio', 'Kick 1 - Sub', 'Kick 2', 'Kick 3']);
+  });
+
   it('renames a track dragged from one group to another', () => {
     const { live, ids } = boot(kickAndSnare());
     assert.deepEqual(live.names(), ['Kick', 'Kick 1', 'Kick 2', 'Snare', 'Snare 1', '6-Audio']);
@@ -429,18 +449,18 @@ describe('colours as the group', () => {
     assert.deepEqual(live.colors(), [9, 0, 0, 0]);
   });
 
-  it('gives tracks their group\'s colour, except locked ones and tracks outside groups', () => {
+  it('gives tracks their group\'s colour, locked names included, but not tracks outside groups', () => {
     const { live } = boot(set(), { prepare: paintGroup, settings: { color: 1 } });
-    assert.deepEqual(live.colors(), [5, 5, 0, 0]);
-    assert.equal(live.status, 'Renamed 1, Coloured 1');
+    assert.deepEqual(live.colors(), [5, 5, 5, 0]);
+    assert.equal(live.status, 'Renamed 1, Coloured 2');
   });
 
   it('follows the group when its colour changes, then rests', () => {
     const { live, therapy, ids } = boot(set(), { prepare: paintGroup, settings: { color: 1 } });
     live.userSetColor(ids.kick, 9);
     live.advance(DEBOUNCE);
-    assert.deepEqual(live.colors(), [9, 9, 0, 0]);
-    assert.equal(live.status, 'Coloured 1');
+    assert.deepEqual(live.colors(), [9, 9, 9, 0]);
+    assert.equal(live.status, 'Coloured 2');
     live.advance(60000);
     assert.equal(therapy.report().passes, 2);
   });
@@ -450,7 +470,7 @@ describe('colours as the group', () => {
     const idle = therapy.report().observers;
     therapy.setting('color', 1);
     live.advance(DEBOUNCE);
-    assert.deepEqual(live.colors(), [5, 5, 0, 0]);
+    assert.deepEqual(live.colors(), [5, 5, 5, 0]);
     assert.equal(therapy.report().observers, idle + 1);     // the group's colour
 
     therapy.setting('color', 0);
@@ -458,7 +478,7 @@ describe('colours as the group', () => {
     assert.equal(therapy.report().observers, idle);
     live.userSetColor(ids.kick, 9);
     live.advance(5000);
-    assert.deepEqual(live.colors(), [9, 5, 0, 0]);
+    assert.deepEqual(live.colors(), [9, 5, 5, 0]);
   });
 
   it('colours nested tracks after their own group, and leaves group tracks alone', () => {
@@ -519,6 +539,17 @@ describe('colour shades', () => {
     assert.equal(live.track(ids.k3).color, 0xE2675A, 'the track moved to the front takes the first colour');
   });
 
+  it('colours a track with a note after a dash by its place, like any other', () => {
+    const outline = [g('Kick', [auto('Audio', 'k1'), auto('Audio', 'k2'), t('Kick 3 - Sub', 'k3')], 'kick')];
+    const { live, ids } = shades(outline, { prepare: paint(RED) });
+    assert.deepEqual(hex(live.colors()), hex([RED, 0xE2675A, 0xC6928B, 0xAF3333]));
+    live.userMove(ids.k3, 1, ids.kick);
+    live.advance(DEBOUNCE);
+    assert.deepEqual(live.names(), ['Kick', 'Kick 1 - Sub', 'Kick 2', 'Kick 3']);
+    assert.deepEqual(hex(live.colors()), hex([RED, 0xE2675A, 0xC6928B, 0xAF3333]));
+    assert.equal(live.track(ids.k3).color, 0xE2675A, 'the colour of its new place');
+  });
+
   it('follows the group when its colour changes, then rests', () => {
     const { live, ids } = shades(kick(3), { prepare: paint(RED) });
     live.userSetColor(ids.kick, BLUES[0]);
@@ -529,11 +560,17 @@ describe('colour shades', () => {
     assert.equal(live.sets.length, writes);
   });
 
-  it('leaves a locked track its colour and its place', () => {
+  it('colours a locked track by its place too: the lock is about names', () => {
     const { live } = shades([g('Kick', [auto('Audio'), t('Keep*', 'keep'), auto('Audio')], 'kick')], {
       prepare: (l) => { paint(RED)(l); l.track(l.ids.keep).color = 0x123456; },
     });
-    assert.deepEqual(hex(live.colors()), hex([RED, 0xE2675A, 0x123456, 0xAF3333]));
+    assert.deepEqual(live.names(), ['Kick', 'Kick 1', 'Keep*', 'Kick 2']);
+    assert.deepEqual(hex(live.colors()), hex([RED, 0xE2675A, 0xC6928B, 0xAF3333]));
+  });
+
+  it('leaves the tracks of a locked group alone', () => {
+    const { live } = shades([g('Kick*', [auto('Audio'), auto('Audio')], 'kick')], { prepare: paint(RED) });
+    assert.deepEqual(hex(live.colors()), hex([RED, 0, 0]));
   });
 
   it('never recolours a group track, and a nested group takes no place', () => {
@@ -741,7 +778,7 @@ describe('clip colours', () => {
     assert.equal(live.sets.length, writes, 'nothing left to do');
   });
 
-  it('keeps a locked track\'s colour, and has its clips follow that colour', () => {
+  it('colours a locked track by its place, and has its clips follow', () => {
     const outline = [g('Kick', [auto('Audio', 'k1'), t('Thump*', 'locked')], 'kick')];
     const { live, ids } = clips(outline, {
       settings: { color: 2 },
@@ -751,8 +788,8 @@ describe('clip colours', () => {
         l.putClip(l.ids.locked, 0, PINK);
       },
     });
-    assert.deepEqual(hex(live.colors()), hex([RED, REDS[0], GREEN]));
-    assert.deepEqual(hex(live.clipColors(ids.locked)), hex([GREEN]));
+    assert.deepEqual(hex(live.colors()), hex([RED, REDS[0], REDS[1]]));
+    assert.deepEqual(hex(live.clipColors(ids.locked)), hex([REDS[1]]));
   });
 
   it('recolours a Session clip dragged in from another track, once Live shows it in Clip View', () => {
@@ -878,7 +915,8 @@ describe('clip colours', () => {
       prepare: (l) => { l.track(l.ids.kick).color = RED; l.putClip(l.ids.k1, 0, GREEN); },
     });
     assert.equal(live.track(ids.k1).color, REDS[0]);
-    live.userRename(ids.k1, 'Mine*');          // locked: Shades leaves its colour alone from here on
+    therapy.setting('color', 0);               // Colours off: the track's colour is the user's from here on
+    live.advance(DEBOUNCE);
     live.userSetColor(ids.k1, PINK);
     therapy.setting('clips', 1);
     live.advance(DEBOUNCE);

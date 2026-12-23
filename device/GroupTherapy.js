@@ -23,6 +23,11 @@
  *                  first. Smart mode uses this to recognise its own work after
  *                  a group is renamed, a track changes group, or an undo.
  *
+ * A name may carry a note after a dash: "Kick 3 - Sub". The device manages
+ * the part in front of the dash and leaves the note as typed, so the track
+ * is renumbered with its neighbours ("Kick 1 - Sub"). The names in nextState
+ * are stored without the note.
+ *
  * Written in ES5 so the same file runs in Node, [v8] and the older [js].
  */
 var GroupTherapyPlanner = (function () {
@@ -180,6 +185,43 @@ var GroupTherapyPlanner = (function () {
         return name === label || generatedNumber(name, label) !== null;
     }
 
+    /*
+     * Where a note could start in a name: at a dash with a space on each
+     * side, with text before it and after it. "Kick 3 - Sub" has one such
+     * place; "1-Audio", "Lo-Fi", "Kick 3 -Sub" and "Kick 3 -" have none. A
+     * hyphen, an en dash or an em dash will do. Returns the positions of the
+     * space in front of each dash.
+     */
+    function noteStarts(name) {
+        var re = /\s+[-\u2013\u2014]\s+\S/g;
+        var out = [];
+        var found;
+        while ((found = re.exec(name)) !== null) {
+            if (trim(name.substring(0, found.index)) !== '') { out.push(found.index); }
+        }
+        return out;
+    }
+
+    /*
+     * Splits a name into the part the device may treat as its own and the
+     * note after it: "Kick 3 - Sub" -> { base: 'Kick 3', note: ' - Sub' }.
+     * `isOurs` says whether a candidate is the device's work. The whole name
+     * is tried first and then each dash from the left, so a dash in the
+     * group's own name is not taken for a note: in a group called
+     * "Kick - Top", "Kick - Top 2" has no note and "Kick - Top 2 - Sub" has
+     * the note " - Sub". Returns null when no part of the name is ours.
+     */
+    function splitNote(name, isOurs) {
+        var starts, k, base;
+        if (isOurs(name)) { return { base: name, note: '' }; }
+        starts = noteStarts(name);
+        for (k = 0; k < starts.length; k++) {
+            base = name.substring(0, starts[k]);
+            if (isOurs(base)) { return { base: base, note: name.substring(starts[k]) }; }
+        }
+        return null;
+    }
+
     function pad(number, width) {
         var s = String(number);
         while (s.length < width) { s = '0' + s; }
@@ -333,7 +375,17 @@ var GroupTherapyPlanner = (function () {
             var reserved = {};      // numbers held by locked tracks
             var plainTaken = false; // a locked track already has the bare label
             var numbers = [];
-            var j, track, older, ours, base, n, next, width, usePlain, name;
+            var older = null;       // the names the device gave the track in hand
+            var j, track, mine, base, n, next, width, usePlain, name;
+
+            function generatedHere(candidate) {
+                return looksGenerated(candidate, label);
+            }
+
+            function ours(candidate) {
+                return (older !== null && older.indexOf(candidate) !== -1) ||
+                    looksGenerated(candidate, label);
+            }
 
             if (label === '' || !inScope(group)) {
                 for (j = 0; j < tracksInGroup.length; j++) { carryOver(tracksInGroup[j]); }
@@ -345,22 +397,31 @@ var GroupTherapyPlanner = (function () {
 
                 if (isLocked(track.name, settings.lockMarker)) {
                     // Keep its name, keep remembering it, and do not hand its
-                    // number to a neighbour ("Kick 2*" keeps 2 taken).
+                    // number to a neighbour ("Kick 2*" and "Kick 2 - Sub*"
+                    // both keep 2 taken).
                     carryOver(track);
-                    base = withoutMarker(track.name, settings.lockMarker);
-                    n = generatedNumber(base, label);
-                    if (n !== null) { reserved[n] = true; }
-                    if (base === label) { plainTaken = true; }
+                    mine = splitNote(withoutMarker(track.name, settings.lockMarker), generatedHere);
+                    if (mine !== null) {
+                        n = generatedNumber(mine.base, label);
+                        if (n !== null) { reserved[n] = true; }
+                        if (mine.base === label) { plainTaken = true; }
+                    }
                     continue;
                 }
 
+                // "Kick 3 - Sub" is ours up to the dash; the note is kept.
                 older = previousNames(previousState, track.id);
-                ours = (older !== null && older.indexOf(track.name) !== -1) ||
-                    looksGenerated(track.name, label);
+                mine = splitNote(track.name, ours);
 
-                if (settings.mode === 'all' || ours ||
+                if (settings.mode === 'all' || mine !== null ||
                         isDefaultName(track.name, track.position, matchers)) {
-                    managed.push({ track: track, ours: ours, older: older });
+                    managed.push({
+                        track: track,
+                        ours: mine !== null,
+                        base: mine !== null ? mine.base : track.name,
+                        note: mine !== null ? mine.note : '',
+                        older: older
+                    });
                 }
                 // Otherwise it is a custom name: leave it and forget the track.
             }
@@ -379,10 +440,11 @@ var GroupTherapyPlanner = (function () {
 
             for (j = 0; j < managed.length; j++) {
                 track = managed[j].track;
-                name = usePlain ? label : label + ' ' + pad(numbers[j], width);
+                base = usePlain ? label : label + ' ' + pad(numbers[j], width);
+                name = base + managed[j].note;
                 if (name !== track.name) { newNames[track.index] = name; }
                 nextTracks[track.id] = {
-                    names: buildHistory(name, track.name, managed[j].ours, managed[j].older)
+                    names: buildHistory(base, managed[j].base, managed[j].ours, managed[j].older)
                 };
             }
         }
@@ -1179,8 +1241,9 @@ function createGroupTherapy(env) {
     // Colours the tracks inside groups. "group" gives each track its group's
     // colour. "shades" gives the tracks of a group different colours by their
     // place in it: shades of the group's colour first, then the next colours
-    // round the wheel (colors.js). Group tracks keep their own colour, and
-    // anything carrying the lock marker is left alone, as with names.
+    // round the wheel (colors.js). Group tracks keep their own colour. The
+    // lock marker is about names: a locked track is coloured by its place
+    // like any other. Only the tracks of a locked group are left alone.
     function applyColors(tracks, used) {
         var usingScope = used.scope === 'group';
         var scopeRoot = scopeRootOf(used);
@@ -1195,14 +1258,11 @@ function createGroupTherapy(env) {
             group = known[track.groupId];
             if (!group) { continue; }
 
-            // A locked track keeps its place, so locking or unlocking one
-            // does not recolour its neighbours.
             place = hasOwn(places, group.id) ? places[group.id] : 0;
             places[group.id] = place + 1;
 
             if (!groupIsInScope(group.id, scopeRoot, usingScope)) { continue; }
-            if (planner.isLocked(track.name, used.lockMarker) ||
-                    planner.isLocked(group.name || '', used.lockMarker)) { continue; }
+            if (planner.isLocked(group.name || '', used.lockMarker)) { continue; }
             if (group.color === undefined) { group.color = toInt(point(reader, group.id).get('color')); }
 
             wanted = group.color;
@@ -1323,7 +1383,7 @@ function createGroupTherapy(env) {
     // when its colour is not the one they were last given, when the track is
     // new to this script, or when `force` says to look at everything; beyond
     // that only the clips Live pointed at. Locked names do not matter here:
-    // a locked track keeps its colour, and its clips still follow it.
+    // a locked track's clips follow its colour like any others.
     function applyClips(used, force) {
         var usingScope = used.scope === 'group';
         var scopeRoot = scopeRootOf(used);

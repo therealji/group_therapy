@@ -602,8 +602,9 @@ function createGroupTherapy(env) {
     // Colours the tracks inside groups. "group" gives each track its group's
     // colour. "shades" gives the tracks of a group different colours by their
     // place in it: shades of the group's colour first, then the next colours
-    // round the wheel (colors.js). Group tracks keep their own colour, and
-    // anything carrying the lock marker is left alone, as with names.
+    // round the wheel (colors.js). Group tracks keep their own colour. The
+    // lock marker is about names: a locked track is coloured by its place
+    // like any other. Only the tracks of a locked group are left alone.
     function applyColors(tracks, used) {
         var usingScope = used.scope === 'group';
         var scopeRoot = scopeRootOf(used);
@@ -618,14 +619,11 @@ function createGroupTherapy(env) {
             group = known[track.groupId];
             if (!group) { continue; }
 
-            // A locked track keeps its place, so locking or unlocking one
-            // does not recolour its neighbours.
             place = hasOwn(places, group.id) ? places[group.id] : 0;
             places[group.id] = place + 1;
 
             if (!groupIsInScope(group.id, scopeRoot, usingScope)) { continue; }
-            if (planner.isLocked(track.name, used.lockMarker) ||
-                    planner.isLocked(group.name || '', used.lockMarker)) { continue; }
+            if (planner.isLocked(group.name || '', used.lockMarker)) { continue; }
             if (group.color === undefined) { group.color = toInt(point(reader, group.id).get('color')); }
 
             wanted = group.color;
@@ -746,7 +744,7 @@ function createGroupTherapy(env) {
     // when its colour is not the one they were last given, when the track is
     // new to this script, or when `force` says to look at everything; beyond
     // that only the clips Live pointed at. Locked names do not matter here:
-    // a locked track keeps its colour, and its clips still follow it.
+    // a locked track's clips follow its colour like any others.
     function applyClips(used, force) {
         var usingScope = used.scope === 'group';
         var scopeRoot = scopeRootOf(used);

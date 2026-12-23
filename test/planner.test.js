@@ -236,6 +236,119 @@ describe('lock marker', () => {
   });
 });
 
+describe('notes after a dash', () => {
+  const idNames = (tracks) => tracks.map((track) => `${track.id}=${track.name}`);
+
+  it('keeps the note and manages the number in front of it', () => {
+    const set = build([g('Kick', [t('Kick 1', 'a'), t('Kick 2', 'b'), t('Kick 3 - Sub', 'c')], 'kick')]);
+    const start = settle(set);
+    assert.deepEqual(start.renames, []);
+
+    // Moved to the top, the track takes the number of its new place.
+    const moved = settle(rearrange(start.tracks, ['kick', 'c', 'a', 'b']), {}, start.state);
+    assert.deepEqual(idNames(moved.tracks), ['kick=Kick', 'c=Kick 1 - Sub', 'a=Kick 2', 'b=Kick 3']);
+  });
+
+  it('renumbers it when a track is added above', () => {
+    const set = build([g('Kick', [auto('Audio'), t('Kick 1'), t('Kick 2 - Sub')])]);
+    assert.deepEqual(settle(set).names, ['Kick', 'Kick 1', 'Kick 2', 'Kick 3 - Sub']);
+  });
+
+  it('corrects a number typed by hand, as it does without a note', () => {
+    const set = build([g('Kick', [t('Kick 9 - Sub'), t('Kick 4')])]);
+    assert.deepEqual(settle(set).names, ['Kick', 'Kick 1 - Sub', 'Kick 2']);
+  });
+
+  it('leaves the note exactly as typed', () => {
+    const set = build([g('Kick', [t('Kick 5 \u2013 Sub'), t('Kick 9  \u2014  Top layer'), t('Kick 7 - a - b')])]);
+    assert.deepEqual(settle(set).names,
+      ['Kick', 'Kick 1 \u2013 Sub', 'Kick 2  \u2014  Top layer', 'Kick 3 - a - b']);
+  });
+
+  it('wants a space on each side of the dash, and text after it', () => {
+    for (const name of ['Kick 1-Sub', 'Kick 1 -Sub', 'Kick 1- Sub', 'Kick 1 -']) {
+      const set = build([g('Kick', [t(name), auto('Audio')])]);
+      assert.deepEqual(settle(set).names, ['Kick', name, 'Kick 1'], name);
+    }
+  });
+
+  it('follows the group to a new name, and the track to another group', () => {
+    const start = settledKickAndSnare();
+    const noted = settle(rename(start.tracks, 'k2', 'Kick 2 - Sub'), {}, start.state);
+    assert.deepEqual(noted.renames, []);
+
+    const renamed = settle(rename(noted.tracks, 'kick', 'Kik'), {}, noted.state);
+    assert.deepEqual(renamed.names, ['Kik', 'Kik 1', 'Kik 2 - Sub', 'Kik 3', 'Snare', 'Snare 1']);
+
+    const regrouped = settle(
+      rearrange(noted.tracks, ['kick', 'k1', 'k3', 'snare', 's1', 'k2'], { k2: 'snare' }), {}, noted.state);
+    assert.deepEqual(regrouped.names, ['Kick', 'Kick 1', 'Kick 2', 'Snare', 'Snare 1', 'Snare 2 - Sub']);
+  });
+
+  it('only reads a note off a name it knows: anything else is a name like any other', () => {
+    const set = build([g('Snare', [t('Kick 2 - Sub'), t('Sub - layered'), auto('Audio')])]);
+    assert.deepEqual(settle(set).names, ['Snare', 'Kick 2 - Sub', 'Sub - layered', 'Snare 1']);
+    assert.deepEqual(settle(set, { mode: 'all' }).names, ['Snare', 'Snare 1', 'Snare 2', 'Snare 3']);
+  });
+
+  it('still treats a Live default name as one name, dash or not', () => {
+    const set = build([g('Kick', [auto('Amen - Break'), auto('Audio')])]);
+    assert.deepEqual(settle(set).names, ['Kick', 'Kick 1', 'Kick 2']);
+  });
+
+  it('is not fooled by a dash in the group\'s own name', () => {
+    const set = build([g('Kick - Top', [auto('Audio', 'a'), auto('Audio', 'b'), auto('Audio', 'c')], 'kick')]);
+    const first = settle(set);
+    assert.deepEqual(first.names, ['Kick - Top', 'Kick - Top 1', 'Kick - Top 2', 'Kick - Top 3']);
+
+    const noted = settle(rename(first.tracks, 'b', 'Kick - Top 2 - Sub'), {}, first.state);
+    assert.deepEqual(noted.renames, []);
+
+    const moved = settle(rearrange(noted.tracks, ['kick', 'b', 'c', 'a']), {}, noted.state);
+    assert.deepEqual(idNames(moved.tracks),
+      ['kick=Kick - Top', 'b=Kick - Top 1 - Sub', 'c=Kick - Top 2', 'a=Kick - Top 3']);
+
+    const renamed = settle(rename(moved.tracks, 'kick', 'Kick - Low'), {}, moved.state);
+    assert.deepEqual(idNames(renamed.tracks),
+      ['kick=Kick - Low', 'b=Kick - Low 1 - Sub', 'c=Kick - Low 2', 'a=Kick - Low 3']);
+
+    // Read cold, with nothing remembered, the names still split in the right place.
+    assert.deepEqual(plan(moved.tracks, {}, null).renames, []);
+  });
+
+  it('pads the number and follows a full path like any other name', () => {
+    const set = build([g('Drums', [g('Kick', [t('x'), t('Drums Kick 7 - Sub'), t('y')])])]);
+    assert.deepEqual(settle(set, { mode: 'all', nestedStyle: 'path', padding: 'always' }).names,
+      ['Drums', 'Kick', 'Drums Kick 01', 'Drums Kick 02 - Sub', 'Drums Kick 03']);
+  });
+
+  it('gives a lone track the plain name with its note, when lone tracks go plain', () => {
+    const alone = build([g('Kick', [t('Kick 1 - Sub', 'a')], 'kick')]);
+    const plain = settle(alone, { singleStyle: 'plain' });
+    assert.deepEqual(plain.names, ['Kick', 'Kick - Sub']);
+
+    // It is numbered again when it gets company.
+    const company = [...plain.tracks, { id: 'b', name: '3-Audio', isFoldable: false, groupId: 'kick' }];
+    assert.deepEqual(settle(company, { singleStyle: 'plain' }, plain.state).names,
+      ['Kick', 'Kick 1 - Sub', 'Kick 2']);
+  });
+
+  it('under the lock marker nothing changes, and the number stays taken', () => {
+    const set = build([g('Kick', [t('a'), t('b'), t('Kick 3 - Sub*'), t('c')])]);
+    assert.deepEqual(settle(set, { mode: 'all' }).names, ['Kick', 'Kick 1', 'Kick 2', 'Kick 3 - Sub*', 'Kick 4']);
+  });
+
+  it('is about tracks only: a group with a dash in its name still names its tracks', () => {
+    const set = build([g('Drums - Live', [auto('Audio')])]);
+    assert.deepEqual(settle(set).names, ['Drums - Live', 'Drums - Live 1']);
+  });
+
+  it('remembers the name without the note', () => {
+    const set = build([g('Kick', [t('Kick 4 - Sub', 'a')])]);
+    assert.deepEqual(plan(set, {}, null).nextState.tracks.a, { names: ['Kick 1', 'Kick 4'] });
+  });
+});
+
 describe('nested groups', () => {
   const nested = () => build([
     g('Drums', [

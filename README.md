@@ -101,6 +101,27 @@ The lists of default names are at the top of [planner.js](planner.js)
 regular expression, and `{n}` stands for the track's own position. Run
 `npm test` after changing them; that also rebuilds the device.
 
+### Notes after a dash
+
+Put text of your own after a dash and the device keeps it while it manages
+the rest of the name.
+
+- Name a track `Kick 3 - Sub`. The device looks after `Kick 3` and leaves
+  ` - Sub` as you typed it.
+- The number follows the track's place, so the group stays in order. Move
+  that track to the top and it becomes `Kick 1 - Sub`; add a track above it
+  and it becomes `Kick 4 - Sub`.
+- The note goes where the track goes. Rename the group to `BD` and it becomes
+  `BD 3 - Sub`; drag it into `Snare` and it becomes `Snare 2 - Sub`.
+- Colours treat it like any other track: its colour goes by its place.
+- The dash needs a space on each side and text after it. A hyphen, an en dash
+  or an em dash will do. `Kick 3-Sub` and `Kick 3 -Sub` have no note: they are
+  names of your own, which Smart mode keeps whole.
+- A note is only read off a name the device manages. `Sub - layered` is a name
+  you chose, and a Live default such as `4-Amen - Break` still counts as
+  unnamed.
+- To freeze a name completely, number included, lock it: `Kick 3 - Sub*`.
+
 ### Locking
 
 - End a track's name with the lock character (`Kick 2*`) and the device never
@@ -109,7 +130,9 @@ regular expression, and `{n}` stands for the track's own position. Run
 - End a group's name with it (`Drums*`) and the tracks directly inside that
   group are left alone. Groups inside it are still handled, and in Full path
   style the group appears without the marker: `Drums Kick 1`.
-- Colours skip locked tracks too: a locked track keeps its colour.
+- The lock is about names. A locked track is still coloured by its place
+  in the group, like every other track. Only the tracks of a locked group
+  (`Drums*`) keep their colours.
 - For a marker the menu does not offer, send the script the message
   `setting marker <text>` from inside the patch. That one is not saved with
   the set.
@@ -154,13 +177,14 @@ left to right, and goes from the pinks back round to the reds.
   reds for a group in the reserved red.
 - **Colour goes by place.** Adding, deleting or moving a track shifts the
   colours of the tracks after it, and a colour you give a track by hand is
-  replaced at the next pass. Lock the track's name to keep its colour; it
-  still takes up its place, so its neighbours do not change.
+  replaced at the next pass. That holds for every track in the group,
+  whatever its name: locked, with a note, or a name of your own.
 - **Group tracks are never recoloured.** A group inside a group keeps the
   colour you gave it, and its tracks follow that colour.
-- **Mode does not apply to colours.** Every unlocked track inside a group is
-  coloured, including tracks that Smart mode does not rename. Lock and Scope
-  apply as they do to names.
+- **Mode and the lock do not apply to colours.** Every track inside a group
+  is coloured, including tracks that Smart mode does not rename and tracks
+  whose names are locked. Scope applies as it does to names, and the tracks
+  directly inside a locked group (`Drums*`) are left alone.
 
 To leave out other colours, or bring any of these back, edit `OMITTED_COLORS` at
 the top of [colors.js](colors.js) and run `npm test`, which also rebuilds the
@@ -184,8 +208,8 @@ them.
 - **A clip you colour by hand** goes back to its track's colour the next time
   the device looks at it: when you click it again, when its track changes
   colour, or on Rename now. Switch Clips off to colour clips yourself.
-- **Locked tracks:** a locked name keeps the track's own name and colour, and
-  its clips still follow that colour.
+- **Locked tracks:** a locked name keeps the track's name only. Its clips
+  follow the track's colour like any others.
 - **Scope applies:** on This group, only the clips of that group's tracks
   follow.
 - **Colours can be Off.** Clips then follow whatever colours you give your
@@ -261,6 +285,13 @@ another group, while the device was absent, Smart mode sees `Kick 1` inside
   stays in third place. Name it `3 Bass` or `Bass 3`, or lock it.
 - **`Kick 7` typed by hand in group `Kick` is renumbered.** A name of the
   generated form belongs to the device. Lock it to keep it.
+- **A locked track's number does not move.** `Kick 3*` stays `Kick 3*` when
+  you add a track above it or move it, and the other tracks are numbered
+  round it. For text of your own on a name that stays in order, use a
+  [note after a dash](#notes-after-a-dash).
+- **All mode drops a note it does not recognise.** `Sub - layered` becomes
+  `Kick 2` there, as any other name does. Only a note on a name the device
+  manages, such as `Kick 2 - layered`, is kept.
 - **Tracks in an unnamed group are skipped** until you name the group.
 - **Scope "This group" does nothing** when the device sits on a return track,
   the master, or a track outside any group.
@@ -271,10 +302,11 @@ another group, while the device was absent, Smart mode sees `Kick 1` inside
   described under Locking.
 - **Changing a setting with Auto-update off does nothing** until you press
   Rename now.
-- **Colours overwrite colours you pick by hand** for tracks inside a group,
-  unless the track's name is locked, and Colours starts on Shades. Turning
-  Colours off leaves the colours as they are; it does not bring the old ones
-  back.
+- **Colours overwrite colours you pick by hand** for every track inside a
+  group, locked names included, and Colours starts on Shades. To keep colours
+  of your own, lock the group (`Drums*`), set Scope to another group, or turn
+  Colours off. Turning Colours off leaves the colours as they are; it does
+  not bring the old ones back.
 - **Clips overwrites clip colours you pick by hand**, on every track in the
   set, and it starts on. Switching it off leaves the clips as they are; it
   does not bring the old colours back.
@@ -301,7 +333,8 @@ Confirmed in the running app:
 Not checked in the app, only against the simulated Live in the tests:
 
 - dragging a track into or out of a group without changing the track order;
-- locked names, Scope, and the number and nesting settings;
+- locked names, notes after a dash, Scope, and the number and nesting
+  settings;
 - the Colours menu: that Live keeps exactly the colours the device asks for,
   and that the colours and names of one pass undo as one step;
 - Clips: everything about clip colours, including whether Live reports a
