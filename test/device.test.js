@@ -115,10 +115,14 @@ describe('GroupTherapy.maxpat', () => {
       assert.equal(saved.parameter_initial_enable, 1, `${name}: has a default`);
       assert.deepEqual(saved.parameter_initial, [expected.initial], `${name}: default`);
     }
-    const button = boxes.find((candidate) => candidate.varname === 'gt_rename');
-    assert.equal(button.maxclass, 'live.text');
-    assert.equal(button.mode, 0, 'a button, not a switch');
-    assert.equal(button.text, 'Rename now');
+    for (const [name, text] of [['rename', 'Rename now'], ['renameclips', 'Rename clips']]) {
+      const button = boxes.find((candidate) => candidate.varname === `gt_${name}`);
+      assert.equal(button.maxclass, 'live.text', name);
+      assert.equal(button.mode, 0, `${name}: a button, not a switch`);
+      assert.equal(button.text, text);
+      assert.equal(button.saved_attribute_attributes.valueof.parameter_invisible, 2, `${name}: neither saved nor automated`);
+    }
+    assert.equal(patch.BUTTONS.length, 2);
     assert.equal(patch.CONTROLS.length, Object.keys(EXPECTED).length, 'a control was added: describe it in EXPECTED');
   });
 
@@ -135,7 +139,7 @@ describe('GroupTherapy.maxpat', () => {
   it('gives every parameter its own name, and Live a list of them', () => {
     const p = patcher();
     const parameters = boxesOf(p).filter((box) => box.parameter_enable === 1);
-    assert.equal(parameters.length, patch.CONTROLS.length + 1);
+    assert.equal(parameters.length, patch.CONTROLS.length + patch.BUTTONS.length);
     const longNames = parameters.map((box) => box.saved_attribute_attributes.valueof.parameter_longname);
     const scriptingNames = parameters.map((box) => box.varname);
     assert.equal(new Set(longNames).size, longNames.length);
@@ -191,8 +195,8 @@ describe('GroupTherapy.maxpat', () => {
     assert.equal(p.openrect[3], patch.DEVICE_HEIGHT);
     assert.equal(p.devicewidth, patch.DEVICE_WIDTH);
     const onShow = boxesOf(p).filter((box) => box.presentation === 1);
-    assert.equal(onShow.length, patch.CONTROLS.length + patch.CONTROLS.filter((c) => c.label).length + 3,
-      'controls, their labels, the button, the title and the status line');
+    assert.equal(onShow.length, patch.CONTROLS.length + patch.CONTROLS.filter((c) => c.label).length + patch.BUTTONS.length + 2,
+      'controls, their labels, the buttons, the title and the status line');
     for (const box of onShow) {
       const [x, y, w, h] = box.presentation_rect;
       const what = box.varname || box.text;
@@ -350,6 +354,37 @@ describe('the device, run in a mini Max against a fake Live', () => {
     max.choose('gt_clips', 1);
     live.advance(DEBOUNCE);
     assert.deepEqual(live.clipColors(ids.loose), [PINK]);
+  });
+
+  it('renames clips only when Rename clips is pressed, and one Cmd+Z takes it back', () => {
+    const { live, max, ids } = device(drums(), {
+      prepare: (l) => {
+        l.putClip(l.ids.k1, 0, undefined, 'amen break');
+        l.putClip(l.ids.k1, 'arrangement', undefined, 'take 4');
+        l.putClip(l.ids.custom, 1, undefined, '');
+        l.putClip(l.ids.loose, 0, undefined, 'reference');
+      },
+    });
+    live.userRename(ids.kick, 'BD');
+    live.advance(DEBOUNCE);
+    max.click('gt_rename');
+    assert.deepEqual(live.clipNames(ids.k1), ['amen break', 'take 4'], 'passes and Rename now leave clip names alone');
+
+    max.click('gt_renameclips');
+    assert.deepEqual(live.clipNames(ids.k1), ['BD 1', 'BD 1']);
+    assert.deepEqual(live.clipNames(ids.custom), ['Sub layer']);
+    assert.deepEqual(live.clipNames(ids.loose), ['reference'], 'not in a group: not the device\'s to name');
+    assert.equal(max.shown('gt_status'), 'Renamed 3 clips');
+
+    assert.equal(live.undo(), 3);
+    assert.deepEqual(live.clipNames(ids.k1), ['amen break', 'take 4']);
+    live.advance(5000);
+    assert.deepEqual(live.clipNames(ids.k1), ['amen break', 'take 4'], 'and it stays undone');
+    assert.deepEqual(live.names().slice(0, 3), ['BD', 'BD 1', 'BD 2']);
+
+    max.click('gt_renameclips');
+    max.click('gt_renameclips');
+    assert.equal(max.shown('gt_status'), 'Clips up to date');
   });
 
   it('survives Live banging live.thisdevice again, as it does when the device is saved', () => {

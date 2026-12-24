@@ -77,6 +77,7 @@ class MiniMax {
   /** The user clicks a button, or a message box in the patch. */
   click(target) {
     const box = typeof target === 'string' ? this.named(target) : target;
+    this.live.turn++;   // a click is the user's own action: its changes undo apart from what came before
     if (box.maxclass === 'message') this.in(box, 0, ['bang']);
     else this.out(box, 0, ['bang']);
   }

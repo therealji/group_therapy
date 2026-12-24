@@ -4,7 +4,8 @@ A Max for Live device that names tracks after the group they are in. Tracks in
 a group called `Kick` become `Kick 1`, `Kick 2`, `Kick 3`, numbered top to
 bottom. It keeps the names up to date as you add, move, delete and regroup
 tracks, and it leaves names you chose yourself alone. It also colours the
-tracks of each group, and gives every clip the colour of its track.
+tracks of each group, and gives every clip the colour of its track. A button
+gives clips the name of their track as well.
 
 ## Requirements
 
@@ -14,8 +15,9 @@ tracks of each group, and gives every clip the colour of its track.
   The script itself is written in ES5, so it also loads in the older `[js]`
   object if you change that one object in the patch.
 - **Live's audio engine has to be on for Auto-update.** When it is off, Live
-  shows an orange bar along the bottom of its window, and only the Rename now
-  button works. Click that bar to choose an audio device.
+  shows an orange bar along the bottom of its window, and only the two
+  buttons, Rename now and Rename clips, work. Click that bar to choose an
+  audio device.
 - Node, only if you want to run the tests or rebuild the device. They use
   Node's built-in test runner and were run with Node 23.
 
@@ -62,6 +64,7 @@ name it, so nothing is ever called `3-Group 1`.
 | Mode | **Smart**, All | Smart renames only unnamed tracks and tracks the device named. All renames every track inside a group. |
 | Auto-update | **on**, off | Rename by itself when the set changes. When off, nothing changes until you press Rename now. |
 | Rename now | button | Runs one pass at once, whether Auto-update is on or off. |
+| Rename clips | button | Gives every clip on a track inside a group the name of its track. Nothing else renames clips. See [Clip names](#clip-names). |
 | Nested | **Inner**, Full path | For a group inside a group. Inner: `Kick 1`. Full path: `Drums Kick 1`. |
 | Separator | **A B**, A/B, A-B | What joins the group names in Full path style. |
 | Numbers | **1 2 3**, 01 if 10+, 01 02 03 | Plain numbers, two digits once a group has ten tracks, or always two digits. A padded group that reaches 100 tracks gets three. |
@@ -75,8 +78,9 @@ name it, so nothing is ever called `3-Group 1`.
 Defaults are in bold. The settings are saved with the set. They are kept out
 of Live's automation list on purpose.
 
-The line at the bottom of the device shows the last result: `Up to date`,
-`Renamed 3`, `Coloured 2`, `Auto off`, or `Error: see Max Console`.
+The line at the top right of the device shows the last result: `Up to date`,
+`Renamed 3`, `Coloured 2`, `Renamed 4 clips`, `Clips up to date`, `Auto off`,
+or `Error: see Max Console`.
 
 ### What Smart mode renames
 
@@ -216,6 +220,29 @@ them.
   tracks.
 - **Not covered:** clips in take lanes.
 
+### Clip names
+
+Press **Rename clips** and every clip on a track inside a group takes the
+name of its track: the clips on `Kick 1` are all called `Kick 1`. That goes
+for Session clips and Arrangement clips.
+
+- **Only the button does it.** Clip names never change by themselves: not
+  when the device loads, not with Auto-update, not with Rename now. Rename a
+  track afterwards and its clips keep the old name until you press the button
+  again.
+- **The name is the track's name as it stands**, whatever kind it is: a name
+  the device gave, a name of your own, a locked name (`Thump*`, asterisk
+  included), or one with a note (`Kick 3 - Sub`).
+- **Tracks outside groups are left alone.** The device does not name them, so
+  it does not name their clips either.
+- **Scope applies:** on This group, only the clips of that group's tracks are
+  renamed.
+- **It renames no track and changes no colour**, and it does not depend on
+  the Clips switch or on Auto-update. With Auto-update off, the clips take
+  the track names you see, without a rename pass first.
+- **One undo takes it back**, however many clips it renamed.
+- **Not covered:** clips in take lanes.
+
 ### Undo
 
 One Cmd+Z (Ctrl+Z on Windows) takes back a whole pass, however many tracks it
@@ -229,6 +256,9 @@ presses.
 Clip colours changed in a pass are part of that pass's step. When clips follow
 a colour you gave a track by hand, that is a step of its own after yours, so
 that also takes two presses.
+
+Rename clips is one step for all the clips it renames, and the device never
+redoes it.
 
 One case differs. If clips did not have their track's colour before a pass,
 and you undo that pass, the clips of the tracks whose colour went back are
@@ -315,6 +345,12 @@ another group, while the device was absent, Smart mode sees `Kick 1` inside
 - **Loading and Rename now look at every clip slot** while Clips is on: 1,000
   lookups for 50 tracks and 20 scenes. How long that takes in a large set was
   not measured.
+- **Rename clips overwrites every clip name** on the tracks inside your
+  groups, including names you typed and the sample names Live gives audio
+  clips. There is no lock for a single clip; undo brings the old names back.
+- **Rename clips looks at every clip slot of the tracks inside groups:**
+  1,000 lookups for 50 tracks and 20 scenes. How long that takes in a large
+  set was not measured.
 - **The pass is a separate undo step** from the change that caused it, as
   described under Undo. Max for Live has no way to join the two.
 
@@ -340,6 +376,8 @@ Not checked in the app, only against the simulated Live in the tests:
 - Clips: everything about clip colours, including whether Live reports a
   Session clip dragged to another track as the clip shown in Clip View;
 - Rename now, with the audio engine on or off;
+- Rename clips: that Live takes the names, that one undo takes them all back,
+  and the look of the two buttons and the status line beside the title;
 - names containing quote characters;
 - speed in a large set.
 
@@ -394,7 +432,8 @@ tracks whose names really change.
 It never watches the names of ordinary tracks. Those are the only names it
 writes, so its own renames cannot set off another pass. The three Clips rows
 never start a pass either: they only have clips checked against the colour
-their track already has.
+their track already has. Clip names are not watched at all, and nothing but
+the Rename clips button changes them.
 
 ### Seeing what it does inside Live
 

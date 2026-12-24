@@ -1011,6 +1011,199 @@ describe('clip colours', () => {
   });
 });
 
+describe('clip names', () => {
+  const BLUE = 0x10A4EE;
+  const PINK = 0xFF39D4;
+
+  // Kick holds k1 and k2; `loose` is in no group. One clip already has its
+  // track's name, one has none, as a new MIDI clip.
+  const nameSet = (live) => {
+    const { k1, k2, loose } = live.ids;
+    live.putClip(k1, 0, undefined, 'amen break');
+    live.putClip(k1, 2, undefined, '');
+    live.putClip(k1, 'arrangement', undefined, 'take 4');
+    live.putClip(k2, 1, undefined, 'Kick 2');
+    live.putClip(loose, 0, undefined, 'reference');
+    live.putClip(loose, 'arrangement', undefined, 'reference');
+  };
+  const untouched = [[], ['amen break', '', 'take 4'], ['Kick 2'], ['reference', 'reference']];
+  const nameWrites = (live) => live.sets.filter((change) => change.clip && change.property === 'name');
+  /** The user presses "Rename clips": an action of their own, so its own undo step. */
+  const press = (live, therapy) => {
+    live.turn++;
+    therapy.renameClips();
+  };
+
+  it('never renames a clip by itself: not at load, not in a pass, not with Rename now', () => {
+    const { live, therapy, ids } = boot(kickAndLoose(), { prepare: nameSet, settings: { clips: 1, color: 2 } });
+    assert.deepEqual(live.clipNames(), untouched);
+    live.userRename(ids.kick, 'BD');
+    live.userSetColor(ids.loose, BLUE);
+    live.userSelectClip(live.clipsOf(live.track(ids.k1))[0].id);
+    live.advance(5000);
+    live.turn++;
+    therapy.renameNow();
+    assert.deepEqual(live.names(), ['BD', 'BD 1', 'BD 2', '4-Audio']);
+    assert.deepEqual(live.clipNames(), untouched);
+    assert.equal(nameWrites(live).length, 0);
+  });
+
+  it('gives the clips of every track inside a group their track\'s name when Rename clips is pressed', () => {
+    const { live, therapy } = boot(kickAndLoose(), { prepare: nameSet });
+    const before = live.sets.length;
+    press(live, therapy);
+    assert.deepEqual(live.clipNames(), [[], ['Kick 1', 'Kick 1', 'Kick 1'], ['Kick 2'], ['reference', 'reference']]);
+    assert.equal(live.status, 'Renamed 3 clips');
+    assert.equal(live.sets.length - before, 3, 'the clip that already had the name is not written, and nothing but clip names is');
+    assert.equal(nameWrites(live).length, 3);
+    assert.equal(new Set(nameWrites(live).map((change) => change.turn)).size, 1, 'all in one go');
+
+    press(live, therapy);
+    assert.equal(live.status, 'Clips up to date');
+    assert.equal(nameWrites(live).length, 3);
+    assert.equal(therapy.report().lastClipsNamed, 0);
+  });
+
+  it('says "1 clip" for one', () => {
+    const { live, therapy } = boot(kickAndLoose(), { prepare: (l) => l.putClip(l.ids.k1, 0, undefined, 'x') });
+    press(live, therapy);
+    assert.equal(live.status, 'Renamed 1 clip');
+  });
+
+  it('takes one undo, and stays undone', () => {
+    const { live, therapy } = boot(kickAndLoose(), { prepare: nameSet, settings: { clips: 1 } });
+    press(live, therapy);
+    assert.equal(live.undo(), 3);
+    assert.deepEqual(live.clipNames(), untouched);
+    live.advance(60000);
+    assert.deepEqual(live.clipNames(), untouched);
+    assert.deepEqual(live.names(), ['Kick', 'Kick 1', 'Kick 2', '4-Audio'], 'the tracks keep their names');
+  });
+
+  it('uses the name the track has now, whatever kind of name it is', () => {
+    const outline = [
+      g('Drums', [
+        g('Kick', [auto('Audio', 'plain'), t('Sub layer', 'custom'), t('Thump*', 'locked'), t('Kick 9 - Sub', 'noted')], 'kick'),
+        t('Room', 'room'),
+      ], 'drums'),
+    ];
+    const { live, therapy } = boot(outline, {
+      prepare: (l) => { for (const id of ['plain', 'custom', 'locked', 'noted', 'room']) l.putClip(l.ids[id], 0, undefined, 'x'); },
+    });
+    assert.deepEqual(live.names(), ['Drums', 'Kick', 'Kick 1', 'Sub layer', 'Thump*', 'Kick 2 - Sub', 'Room']);
+    press(live, therapy);
+    assert.deepEqual(live.clipNames(), [[], [], ['Kick 1'], ['Sub layer'], ['Thump*'], ['Kick 2 - Sub'], ['Room']]);
+  });
+
+  it('follows the tracks when they are renamed, at the next press', () => {
+    const { live, therapy, ids } = boot(kickAndLoose(), { prepare: nameSet });
+    press(live, therapy);
+    live.userRename(ids.kick, 'BD');
+    live.advance(DEBOUNCE);
+    assert.deepEqual(live.clipNames(ids.k1), ['Kick 1', 'Kick 1', 'Kick 1'], 'not before the button is pressed');
+    press(live, therapy);
+    assert.deepEqual(live.clipNames(), [[], ['BD 1', 'BD 1', 'BD 1'], ['BD 2'], ['reference', 'reference']]);
+    assert.equal(live.status, 'Renamed 4 clips');
+  });
+
+  it('respects the scope', () => {
+    const { live, therapy } = boot(kickAndSnare(), {
+      settings: { scope: 1 },
+      device: 'k1',
+      prepare: (l) => { for (const id of ['k1', 'k2', 's1', 'loose']) l.putClip(l.ids[id], 0, undefined, 'x'); },
+    });
+    press(live, therapy);
+    assert.deepEqual(live.clipNames(), [[], ['Kick 1'], ['Kick 2'], [], ['x'], ['x']]);
+
+    therapy.setting('scope', 0);
+    live.advance(DEBOUNCE);
+    press(live, therapy);
+    assert.deepEqual(live.clipNames(), [[], ['Kick 1'], ['Kick 2'], [], ['Snare 1'], ['x']]);
+  });
+
+  it('works with auto-update off, on the names as they stand, and renames no track', () => {
+    const { live, therapy, ids } = boot(kickAndLoose(), { settings: { auto: 0 }, prepare: nameSet });
+    const added = live.userAdd({ groupId: ids.kick }, 3);     // the device has not looked at this track yet
+    live.putClip(added, 0, undefined, 'new');
+    press(live, therapy);
+    assert.deepEqual(live.names(), ['Kick', '2-Audio', '3-Audio', '4-Audio', '5-Audio']);
+    assert.deepEqual(live.clipNames(), [[], ['2-Audio', '2-Audio', '2-Audio'], ['3-Audio'], ['4-Audio'], ['reference', 'reference']]);
+    assert.equal(live.sets.filter((change) => !change.clip).length, 0);
+  });
+
+  it('carries quotes, unicode and spaces, and knows a name it reads back', () => {
+    for (const wrapNamesInQuotes of [false, true]) {
+      const { live, therapy, ids } = boot([g('Kick "808" ü', [auto('Audio', 'a')], 'kick')], {
+        live: { wrapNamesInQuotes },
+        prepare: (l) => l.putClip(l.ids.a, 0, undefined, 'x'),
+      });
+      press(live, therapy);
+      assert.deepEqual(live.clipNames(ids.a), ['Kick "808" ü 1']);
+      press(live, therapy);
+      assert.equal(nameWrites(live).length, 1, `not written twice (names wrapped in quotes: ${wrapNamesInQuotes})`);
+    }
+  });
+
+  it('leaves clip colours, and what the device remembers about them, alone', () => {
+    const { live, therapy, ids } = boot(kickAndLoose(), {
+      settings: { clips: 1 },
+      prepare: (l) => { l.track(l.ids.k1).color = BLUE; l.putClip(l.ids.k1, 'arrangement', BLUE, 'x'); },
+    });
+    live.detailClip = null;
+    const added = live.putClip(ids.k1, 'arrangement', PINK, 'y');
+    live.turn++;
+    live.notify(live.track(ids.k1), 'arrangement_clips');       // pasted: Live says so, the device has not looked yet
+    press(live, therapy);
+    assert.equal(live.clip(added).color, PINK, 'the button is about names only');
+    assert.deepEqual(live.clipNames(ids.k1), ['Kick 1', 'Kick 1']);
+    live.advance(DEBOUNCE);
+    assert.equal(live.clip(added).color, BLUE, 'the new clip is still coloured when its turn comes');
+  });
+
+  it('does nothing before the device has loaded or after it is removed', () => {
+    const { live, therapy } = boot(kickAndLoose(), { prepare: nameSet, settle: false });
+    const early = createGroupTherapy(live.env());
+    early.renameClips();
+    therapy.dispose();
+    press(live, therapy);
+    assert.deepEqual(live.clipNames(), untouched);
+  });
+
+  it('reports a failure and works again at the next press', () => {
+    const { live, therapy, ids } = boot(kickAndLoose(), { prepare: nameSet });
+    live.failNextSet = true;
+    press(live, therapy);
+    assert.equal(live.status, 'Error: see Max Console');
+    assert.ok(live.console.some((line) => /renaming clips failed/.test(line)));
+    press(live, therapy);
+    assert.deepEqual(live.clipNames(ids.k1), ['Kick 1', 'Kick 1', 'Kick 1']);
+  });
+
+  it('looks at each clip slot of the grouped tracks once: 50 tracks x 20 scenes', (context) => {
+    const outline = [
+      ...Array.from({ length: 5 }, (_, i) => g(`Bus ${i}`, Array.from({ length: 10 }, () => auto()), `bus${i}`)),
+      ...Array.from({ length: 10 }, () => auto()),
+    ];
+    const { live, therapy } = boot(outline, {
+      prepare: (l) => {
+        for (const track of l.tracks) {
+          if (track.isFoldable) continue;
+          for (let scene = 1; scene < 20; scene += 2) l.putClip(track.id, scene, undefined, 'x');
+        }
+      },
+    });
+    live.calls.get = 0; live.calls.set = 0; live.calls.goto = 0;
+    press(live, therapy);
+    context.diagnostic(`${live.calls.goto} path lookups, ${live.calls.get} reads, ${live.calls.set} writes`);
+    assert.equal(live.calls.set, 500, 'ten clips on each of fifty grouped tracks');
+    assert.equal(live.calls.goto, 50 * 21, 'each grouped track and each of its slots; tracks outside groups are not looked at');
+
+    live.calls.set = 0;
+    press(live, therapy);
+    assert.equal(live.calls.set, 0);
+  });
+});
+
 describe('names on the wire', () => {
   it('carries quote characters to and from Live intact', () => {
     const { live, ids } = boot([g('Kick "808"', [auto()], 'kick')]);
@@ -1216,7 +1409,7 @@ describe('the script Max loads', () => {
 
     assert.equal(max.inlets, 1);
     assert.equal(max.outlets, 1);
-    for (const handler of ['bang', 'setting', 'rename', 'report', 'notifydeleted']) {
+    for (const handler of ['bang', 'setting', 'rename', 'renameclips', 'report', 'notifydeleted']) {
       assert.equal(typeof max[handler], 'function', `${handler} message`);
     }
 

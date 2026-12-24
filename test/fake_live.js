@@ -131,6 +131,12 @@ class FakeLive {
     return this.clipsOf(this.track(trackId)).map((clip) => clip.color);
   }
 
+  /** The names of a track's clips, Session first; of every track's when no id is given. */
+  clipNames(trackId) {
+    if (trackId === undefined) return this.tracks.map((track) => this.clipsOf(track).map((clip) => clip.name));
+    return this.clipsOf(this.track(trackId)).map((clip) => clip.name);
+  }
+
   place(track, clip, where) {
     if (where === 'arrangement') {
       track.arrangement.push(clip);
@@ -143,11 +149,12 @@ class FakeLive {
   /**
    * Puts a clip on a track without anyone being told: for building a set
    * before the device loads. `where` is a scene number or 'arrangement'. A new
-   * clip has its track's colour, as in Live, unless `color` says otherwise.
+   * clip has its track's colour, as in Live, unless `color` says otherwise,
+   * and no name (as a new MIDI clip) unless `name` gives one.
    */
-  putClip(trackId, where, color) {
+  putClip(trackId, where, color, name = '') {
     const track = this.track(trackId);
-    const clip = { type: 'clip', id: this.nextId++, color: color === undefined ? track.color : color };
+    const clip = { type: 'clip', id: this.nextId++, color: color === undefined ? track.color : color, name };
     this.place(track, clip, where);
     return clip.id;
   }
@@ -216,6 +223,14 @@ class FakeLive {
     this.turn++;
     clip.color = color;
     this.undoStack.push({ turn: this.turn, restore: () => { clip.color = before; }, target: clip, property: 'color' });
+  }
+
+  userRenameClip(clipId, name) {
+    const clip = this.clip(clipId);
+    const before = clip.name;
+    this.turn++;
+    clip.name = name;
+    this.undoStack.push({ turn: this.turn, restore: () => { clip.name = before; }, target: clip, property: 'name' });
   }
 
   show(clip) {
@@ -404,6 +419,7 @@ class FakeLive {
       if (property === 'arrangement_clips') return target.arrangement.flatMap((clip) => ['id', clip.id]);
     }
     if (target.type === 'clip' && property === 'color') return [target.color];
+    if (target.type === 'clip' && property === 'name') return [this.wireName(target.name)];
     throw new Error(`fake Live cannot read "${property}"`);
   }
 
@@ -427,6 +443,14 @@ class FakeLive {
       target.color = this.options.snapClipColor ? this.options.snapClipColor(value) : value;
       this.sets.push({ turn: this.turn, id: target.id, clip: true, property, from: before, to: value });
       this.undoStack.push({ turn: this.turn, restore: () => { target.color = before; }, target, property });
+      return;
+    }
+    if (target && target.type === 'clip' && this.exists(target) && property === 'name') {
+      if (typeof value !== 'string' || value.includes('"')) this.violations.push(`bad name sent to Live: ${JSON.stringify(value)}`);
+      const before = target.name;
+      target.name = String(value).split('&quot;').join('"');
+      this.sets.push({ turn: this.turn, id: target.id, clip: true, property, from: before, to: target.name });
+      this.undoStack.push({ turn: this.turn, restore: () => { target.name = before; }, target, property });
       return;
     }
     if (!target || target.type !== 'track' || !this.tracks.includes(target)) {

@@ -48,6 +48,10 @@
  * while Live's audio engine is off, so nothing happens by itself then; the
  * "Rename now" button does not use a timer.
  *
+ * Clip names are never changed by any of this. Only the "Rename clips" button
+ * does that: it gives the clips of every track inside a group their track's
+ * name, in one call, and uses no timer either.
+ *
  * Written in ES5, like planner.js, so it loads in [v8] and in the older [js].
  */
 var GT_PLANNER = (typeof GroupTherapyPlanner !== 'undefined')
@@ -123,7 +127,10 @@ function createGroupTherapy(env) {
     var membershipAnswered = false;
     var memory = null;      // the planner's nextState from the last pass
     var observerCount = 0;
-    var stats = { passes: 0, clipChecks: 0, lastMs: 0, lastRenamed: 0, lastColored: 0, lastClips: 0, totalRenamed: 0 };
+    var stats = {
+        passes: 0, clipChecks: 0, clipRenames: 0, lastMs: 0, lastRenamed: 0, lastColored: 0, lastClips: 0,
+        lastClipsNamed: 0, totalRenamed: 0
+    };
 
     // -------------------------------------------------------- small helpers
 
@@ -675,9 +682,11 @@ function createGroupTherapy(env) {
     }
 
     // Every clip of one track: its Session slots, then its Arrangement clips.
-    // Returns how many were recoloured, or null if the track is no longer at
-    // `index` in the track list.
-    function paintTrack(entry, index, color, scenes) {
+    // `visit(value)` is called with the reader on each clip and returns 1 if
+    // it changed the clip. Returns how many were changed, or null if the
+    // track is no longer at `index` in the track list. `seen`, when given,
+    // collects the ids of the Arrangement clips.
+    function eachClip(entry, index, scenes, visit, value, seen) {
         var prefix = 'live_set tracks ' + index;
         var changed = 0;
         var ids, i;
@@ -685,15 +694,23 @@ function createGroupTherapy(env) {
         if (String(toInt(reader.id)) !== entry.id) { return null; }
         for (i = 0; i < scenes; i++) {
             reader.goto(prefix + ' clip_slots ' + i + ' clip');
-            if (toInt(reader.id) !== 0) { changed += paintClip(color); }
+            if (toInt(reader.id) !== 0) { changed += visit(value); }
         }
         ids = parseIds(point(reader, entry.id).get('arrangement_clips'));
-        entry.arr = {};
         for (i = 0; i < ids.length; i++) {
-            entry.arr[ids[i]] = true;
+            if (seen) { seen[ids[i]] = true; }
             point(reader, ids[i]);
-            changed += paintClip(color);
+            changed += visit(value);
         }
+        return changed;
+    }
+
+    // Recolours every clip of one track. Returns how many it changed, or
+    // null if the track is no longer at `index`.
+    function paintTrack(entry, index, color, scenes) {
+        var seen = {};
+        var changed = eachClip(entry, index, scenes, paintClip, color, seen);
+        if (changed !== null) { entry.arr = seen; }
         return changed;
     }
 
@@ -874,6 +891,57 @@ function createGroupTherapy(env) {
         if (wantPass) { pass(false); } else { clipCheck(); }
     }
 
+    // ----------------------------------------------------------- clip names
+
+    // The reader is on a clip. Returns 1 if the clip had to be renamed.
+    function nameClip(name) {
+        var value = reader.get('name');
+        if (decodeName(isList(value) ? joinFrom(value, 0) : value) === name) { return 0; }
+        reader.set('name', encodeName(name));
+        return 1;
+    }
+
+    // The "Rename clips" button: every clip on a track inside a group takes
+    // the name its track has right now, lock marker, note and all. Nothing
+    // else does this: no pass, no timer and no signal from Live renames a
+    // clip. It renames no track and changes no colour, and it is all one
+    // call, so one undo takes it back. Scope applies; tracks outside groups
+    // are not the device's to name, and neither are their clips.
+    function renameClips() {
+        var started = now();
+        var changed = 0;
+        var scenes = -1;
+        var used, usingScope, scopeRoot, i, entry, named;
+        if (!ready) { return; }
+        try {
+            syncStructure();
+            used = currentSettings();
+            usingScope = used.scope === 'group';
+            scopeRoot = scopeRootOf(used);
+            for (i = 0; i < trackIds.length; i++) {
+                entry = known[trackIds[i]];
+                if (!entry || entry.foldable || entry.groupId === null) { continue; }
+                if (!groupIsInScope(entry.groupId, scopeRoot, usingScope)) { continue; }
+                if (scenes < 0) { scenes = toInt(song.getcount('scenes')); }
+                named = eachClip(entry, i, scenes, nameClip, readName(entry.id));
+                if (named === null) {
+                    structureDirty = true;   // the track list moved on under us
+                    continue;
+                }
+                changed += named;
+            }
+            stats.clipRenames++;
+            stats.lastClipsNamed = changed;
+            showStatus(changed ? 'Renamed ' + changed + (changed === 1 ? ' clip' : ' clips') : 'Clips up to date');
+            note('clipnames', { ms: now() - started, clips: changed });
+        } catch (e) {
+            note('error', { message: String(e) });
+            structureDirty = true;
+            log('Group Therapy: renaming clips failed: ' + e + '\n');
+            showStatus('Error: see Max Console');
+        }
+    }
+
     // ----------------------------------------------------------- public API
 
     // Call once Live says the device is loaded (live.thisdevice): the Live
@@ -1014,6 +1082,8 @@ function createGroupTherapy(env) {
             lastRenamed: stats.lastRenamed,
             lastColored: stats.lastColored,
             lastClips: stats.lastClips,
+            clipRenames: stats.clipRenames,
+            lastClipsNamed: stats.lastClipsNamed,
             lastMs: stats.lastMs
         };
         log('Group Therapy: ' + JSON.stringify(info) + '\n');
@@ -1025,6 +1095,7 @@ function createGroupTherapy(env) {
         dispose: dispose,
         setting: setting,
         renameNow: renameNow,
+        renameClips: renameClips,
         report: report
     };
 }
@@ -1035,6 +1106,7 @@ function createGroupTherapy(env) {
 //   bang                    from live.thisdevice: the device is loaded
 //   setting <name> <value>  a control changed (see `setting` above)
 //   rename                  the "Rename now" button
+//   renameclips             the "Rename clips" button: clips take their track's name
 //   report                  print what it is doing to the Max Console
 //
 // The outlet sends a short status line ("Renamed 3", "Coloured 2 clips"), one word
@@ -1097,6 +1169,10 @@ function setting(name) {
 
 function rename() {
     if (gtDevice) { gtDevice.renameNow(); }
+}
+
+function renameclips() {
+    if (gtDevice) { gtDevice.renameClips(); }
 }
 
 function report() {

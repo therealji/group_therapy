@@ -75,13 +75,22 @@ const CONTROLS = [
   },
 ];
 
-const BUTTON = {
-  name: 'rename', long: 'Rename Now', text: 'Rename now',
-  at: [6, 142, 148, 20],
-  info: 'Run one rename pass now, whether Auto-update is on or off.',
-};
+// The buttons. Each sends its `message` to the script when pressed.
+const BUTTONS = [
+  {
+    name: 'rename', long: 'Rename Now', text: 'Rename now', message: 'rename',
+    at: [6, 142, 148, 20],
+    info: 'Run one rename pass now, whether Auto-update is on or off.',
+  },
+  {
+    name: 'renameclips', long: 'Rename Clips', text: 'Rename clips', message: 'renameclips',
+    at: [162, 142, 148, 20],
+    info: 'Give every clip on a track inside a group the name of its track. Only this button renames clips; one undo takes it back.',
+  },
+];
+const BUTTON = BUTTONS[0];
 const TITLE = { text: 'Group Therapy', at: [6, 4, 148, 18] };
-const STATUS = { name: 'status', text: 'Starting', at: [164, 143, 146, 18] };
+const STATUS = { name: 'status', text: 'Starting', at: [164, 4, 146, 18] };
 
 function describe(script) {
   const boxes = [];
@@ -181,26 +190,29 @@ function describe(script) {
     }
   });
 
-  const buttonX = columnX(CONTROLS.length);
-  const button = add({
-    maxclass: 'live.text', mode: 0, text: BUTTON.text, texton: BUTTON.text,
-    numinlets: 1, numoutlets: 2, outlettype: ['', ''],
-    patching_rect: [buttonX, 160, 100, 20], ...shown(BUTTON.at),
-    ...parameter(BUTTON, {
-      parameter_enum: ['off', 'on'], parameter_mmax: 1,
-      parameter_invisible: 2,     // a button: neither saved nor automated
-    }),
+  BUTTONS.forEach((item, i) => {
+    const x = columnX(CONTROLS.length + i);
+    const button = add({
+      maxclass: 'live.text', mode: 0, text: item.text, texton: item.text,
+      numinlets: 1, numoutlets: 2, outlettype: ['', ''],
+      patching_rect: [x, 160, 100, 20], ...shown(item.at),
+      ...parameter(item, {
+        parameter_enum: ['off', 'on'], parameter_mmax: 1,
+        parameter_invisible: 2,     // a button: neither saved nor automated
+      }),
+    });
+    note(item.long, x, 138, 104);
+    const message = object(`t ${item.message}`, x, 210, 1, ['']);
+    wire(button, 0, message, 0);
+    wire(message, 0, v8, 0);
   });
-  note(BUTTON.long, buttonX, 138, 104);
-  const renameMessage = object('t rename', buttonX, 210, 1, ['']);
-  wire(button, 0, renameMessage, 0);
-  wire(renameMessage, 0, v8, 0);
 
+  const afterButtons = columnX(CONTROLS.length + BUTTONS.length);
   const report = add({
     maxclass: 'message', text: 'report', numinlets: 2, numoutlets: 1, outlettype: [''],
-    patching_rect: [columnX(CONTROLS.length + 1), 210, 50, 20],
+    patching_rect: [afterButtons, 210, 50, 20],
   });
-  note('Click to print what the script is doing to the Max Console.', columnX(CONTROLS.length + 1), 160, 110, 3);
+  note('Click to print what the script is doing to the Max Console.', afterButtons, 160, 110, 3);
   wire(report, 0, v8, 0);
 
   // ---- what the script sends back --------------------------------------
@@ -221,7 +233,7 @@ function describe(script) {
 
   // ---- audio passes straight through -----------------------------------
 
-  const audioX = columnX(CONTROLS.length + 1);
+  const audioX = afterButtons;
   const audioIn = object('plugin~', audioX, 44, 2, ['signal', 'signal']);
   const audioOut = object('plugout~', audioX, 80, 2, ['signal', 'signal']);
   note('Audio in to audio out, untouched.', audioX + 70, 62, 110, 2);
@@ -337,4 +349,4 @@ function amxd(script) {
   ]);
 }
 
-module.exports = { maxpat, amxd, patcher, CONTROLS, BUTTON, STATUS, TITLE, DEVICE_WIDTH, DEVICE_HEIGHT };
+module.exports = { maxpat, amxd, patcher, CONTROLS, BUTTONS, BUTTON, STATUS, TITLE, DEVICE_WIDTH, DEVICE_HEIGHT };
